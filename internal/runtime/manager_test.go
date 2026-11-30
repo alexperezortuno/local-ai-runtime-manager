@@ -80,6 +80,9 @@ func runChild() {
 	case "capture-invalid":
 		fmt.Fprintln(os.Stderr, "Unknown reasoning format: on")
 		os.Exit(1)
+	case "capture-startup-stdout":
+		fmt.Fprintln(os.Stdout, "startup failure from stdout")
+		os.Exit(1)
 	case "capture-volume":
 		payload := strings.Repeat("x", 256*1024)
 		var writers sync.WaitGroup

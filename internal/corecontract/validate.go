@@ -166,6 +166,23 @@ func ValidateProcessInstance(p ProcessInstance) error {
 	if p.StartupDiagnostic != "" && !validStartupDiagnostic(p.StartupDiagnostic) {
 		return invalid(ErrCodeInvalidState, "process_instance", "startup_diagnostic", "unknown startup diagnostic category")
 	}
+	if diagnostic := p.StartupOutputDiagnostic; diagnostic != nil {
+		if diagnostic.ProcessInstanceID != p.ProcessInstanceID {
+			return invalid(ErrCodeEvidenceMismatch, "process_instance", "startup_output_diagnostic", "diagnostic must target this process instance")
+		}
+		if !validStartupOutputSource(diagnostic.Source) || !validStartupOutputCaptureState(diagnostic.CaptureState) {
+			return invalid(ErrCodeInvalidState, "process_instance", "startup_output_diagnostic", "unknown output diagnostic value")
+		}
+		if len(diagnostic.Message) > 4096 || strings.ContainsAny(diagnostic.Message, "\x00\r\n\t") {
+			return invalid(ErrCodeInvariantViolation, "process_instance", "startup_output_diagnostic.message", "message is not bounded or sanitized")
+		}
+		if diagnostic.Definitive && (diagnostic.CaptureState != StartupOutputComplete || diagnostic.Truncated) {
+			return invalid(ErrCodeInvariantViolation, "process_instance", "startup_output_diagnostic.definitive", "incomplete output cannot be definitive")
+		}
+		if diagnostic.Source == StartupOutputNone && diagnostic.Message != "" {
+			return invalid(ErrCodeInvariantViolation, "process_instance", "startup_output_diagnostic.source", "empty source cannot have a message")
+		}
+	}
 	if err := validateIDList(p.InferenceIDs, "process_instance", "inference_ids"); err != nil {
 		return err
 	}
@@ -200,6 +217,24 @@ func ValidateProcessInstance(p ProcessInstance) error {
 func validStartupDiagnostic(category StartupDiagnosticCategory) bool {
 	switch category {
 	case StartupDiagnosticSpawnError, StartupDiagnosticStartupCancelled, StartupDiagnosticReadinessTimeout, StartupDiagnosticBackendExited, StartupDiagnosticIdentityUnverified, StartupDiagnosticUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+func validStartupOutputSource(source StartupOutputSource) bool {
+	switch source {
+	case StartupOutputStderr, StartupOutputStdout, StartupOutputNone:
+		return true
+	default:
+		return false
+	}
+}
+
+func validStartupOutputCaptureState(state StartupOutputCaptureState) bool {
+	switch state {
+	case StartupOutputComplete, StartupOutputPartial, StartupOutputExpired, StartupOutputEmpty, StartupOutputUnavailable:
 		return true
 	default:
 		return false

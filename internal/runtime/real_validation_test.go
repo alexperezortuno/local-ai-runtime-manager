@@ -62,6 +62,15 @@ func TestOptInRealManagerCapturedOutput(t *testing.T) {
 		instance.StartIdentity == "" {
 		t.Fatalf("process identity metadata = %+v", instance)
 	}
+	instance = waitForStartupOutputDiagnostic(t, manager, instance.ProcessInstanceID)
+	if diagnostic := instance.StartupOutputDiagnostic; diagnostic == nil ||
+		diagnostic.ProcessInstanceID != instance.ProcessInstanceID ||
+		diagnostic.Source != corecontract.StartupOutputStderr ||
+		diagnostic.CaptureState != corecontract.StartupOutputComplete ||
+		!bytes.Contains([]byte(diagnostic.Message), []byte("Unknown reasoning format: on")) ||
+		!diagnostic.Definitive {
+		t.Fatalf("structured startup diagnostic = %+v", diagnostic)
+	}
 	output, ok := manager.CapturedOutput(instance.ProcessInstanceID)
 	if !ok || len(output) != 2 {
 		t.Fatalf("captured output available=%t streams=%d", ok, len(output))
