@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"syscall"
 	"testing"
 	"time"
@@ -68,6 +69,26 @@ func TestOutputCaptureSeparatesStreams(t *testing.T) {
 	outputs := p.output.snapshots(p.instanceID, p.modelID, p.pid)
 	if len(outputs) != 2 || string(outputs[0].Data) != "known stdout\n" || string(outputs[1].Data) != "known stderr\n" {
 		t.Fatalf("separated output = %+v", outputs)
+	}
+}
+
+func TestOutputCaptureAndLogFileAreIndependent(t *testing.T) {
+	logPath := t.TempDir() + "/backend.log"
+	p := outputFixture(t, "capture-log-file", "instance-log", "model-log", "--fixture-message", "known", "--fixture-log", logPath)
+	<-p.done
+	outputs := p.output.snapshots(p.instanceID, p.modelID, p.pid)
+	if string(outputs[0].Data) != "known stdout\n" || string(outputs[1].Data) != "known stderr\n" {
+		t.Fatalf("captured streams = %+v", outputs)
+	}
+	logData, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(logData) != "known log\n" {
+		t.Fatalf("fixture log = %q", logData)
+	}
+	if bytes.Contains(outputs[0].Data, logData) || bytes.Contains(outputs[1].Data, logData) {
+		t.Fatal("process log was mixed into captured streams")
 	}
 }
 
@@ -186,8 +207,96 @@ func TestOutputCaptureDoesNotExtendWaitForInheritedDescriptors(t *testing.T) {
 	if output := outputStream(t, p, OutputStdout); string(output.Data) != "leader output\n" {
 		t.Fatalf("leader output = %q", output.Data)
 	}
-	_ = p.signalGroup(syscall.SIGKILL)
-	_, _ = p.waitGroupGone(time.Second)
+	killTestProcessGroup(t, p)
+	if gone, err := p.waitGroupGone(time.Second); err != nil || !gone {
+		t.Fatalf("inherited descriptor group remained: gone=%t err=%v", gone, err)
+	}
+}
+
+func TestWaitDelaySeparatesProcessExitFromCaptureDrain(t *testing.T) {
+	p := outputFixture(t, "capture-inherited-descriptor-late-output", "instance-wait-delay", "model-wait-delay")
+	waitForObservedDescendant(t, p)
+	<-p.done
+	result := p.waitResult()
+	if !errors.Is(result.err, exec.ErrWaitDelay) {
+		t.Fatalf("Wait result error = %v, want ErrWaitDelay", result.err)
+	}
+	if result.errorClass != "exited_zero" || result.exitCode == nil || *result.exitCode != 0 {
+		t.Fatalf("process result = %+v", result)
+	}
+	output := outputStream(t, p, OutputStdout)
+	if string(output.Data) != "leader output\n" || output.Truncated {
+		t.Fatalf("late output capture = %+v", output)
+	}
+	if err := p.terminationObserved(50 * time.Millisecond); err == nil {
+		t.Fatal("termination was accepted while the inherited-descriptor descendant remained")
+	}
+	killTestProcessGroup(t, p)
+	if err := p.terminationObserved(time.Second); err != nil {
+		t.Fatalf("termination after group disappearance = %v", err)
+	}
+}
+
+func TestWaitResultWithInheritedDescriptorsPreservesNonzeroExit(t *testing.T) {
+	p := outputFixture(t, "capture-inherited-descriptor-nonzero", "instance-wait-nonzero", "model-wait-nonzero")
+	waitForObservedDescendant(t, p)
+	<-p.done
+	result := p.waitResult()
+	if result.errorClass != "nonzero_exit" || result.exitCode == nil || *result.exitCode != 7 {
+		t.Fatalf("process result = %+v", result)
+	}
+	if errors.Is(result.err, exec.ErrWaitDelay) {
+		t.Fatalf("nonzero process result was replaced by ErrWaitDelay: %v", result.err)
+	}
+	if err := p.terminationObserved(50 * time.Millisecond); err == nil {
+		t.Fatal("nonzero leader exit was treated as group termination")
+	}
+	killTestProcessGroup(t, p)
+}
+
+func TestWaitResultWithInheritedDescriptorsPreservesSignalExit(t *testing.T) {
+	p := outputFixture(t, "capture-inherited-descriptor-signaled", "instance-wait-signal", "model-wait-signal")
+	waitForObservedDescendant(t, p)
+	<-p.done
+	result := p.waitResult()
+	if result.errorClass != "signaled_exit" || result.signal != "SIGTERM" || result.exitCode != nil {
+		t.Fatalf("process result = %+v", result)
+	}
+	if errors.Is(result.err, exec.ErrWaitDelay) {
+		t.Fatalf("signaled process result was replaced by ErrWaitDelay: %v", result.err)
+	}
+	if err := p.terminationObserved(50 * time.Millisecond); err == nil {
+		t.Fatal("signaled leader exit was treated as group termination")
+	}
+	killTestProcessGroup(t, p)
+}
+
+func killTestProcessGroup(t *testing.T, p *process) {
+	t.Helper()
+	if err := syscall.Kill(-p.processGroup, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("kill fixture process group: %v", err)
+	}
+}
+
+func waitForObservedDescendant(t *testing.T, p *process) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		members, err := p.observe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(members) > 1 {
+			return
+		}
+		select {
+		case <-p.done:
+			t.Fatal("leader exited before the descendant was observed")
+		default:
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("did not observe the inherited-descriptor descendant")
 }
 
 func TestManagerCapturedOutputRetentionIsBounded(t *testing.T) {

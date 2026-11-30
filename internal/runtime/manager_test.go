@@ -59,6 +59,24 @@ func runChild() {
 		go func() { defer writers.Done(); fmt.Fprintln(os.Stderr, message+" stderr") }()
 		writers.Wait()
 		os.Exit(0)
+	case "capture-log-file":
+		logPath := ""
+		for i, arg := range os.Args {
+			if arg == "--fixture-log" && i+1 < len(os.Args) {
+				logPath = os.Args[i+1]
+			}
+		}
+		fmt.Fprintln(os.Stdout, message+" stdout")
+		fmt.Fprintln(os.Stderr, message+" stderr")
+		if logPath == "" {
+			fmt.Fprintln(os.Stderr, "missing fixture log path")
+			os.Exit(2)
+		}
+		if err := os.WriteFile(logPath, []byte(message+" log\n"), 0600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		os.Exit(0)
 	case "capture-invalid":
 		fmt.Fprintln(os.Stderr, "Unknown reasoning format: on")
 		os.Exit(1)
@@ -79,9 +97,13 @@ func runChild() {
 		os.Exit(0)
 	case "capture-no-output":
 		os.Exit(0)
-	case "capture-inherited-descriptor":
+	case "capture-inherited-descriptor", "capture-inherited-descriptor-nonzero", "capture-inherited-descriptor-signaled", "capture-inherited-descriptor-late-output":
 		descendant := exec.Command(os.Args[0])
-		descendant.Env = append(os.Environ(), "LARM_TEST_CHILD=1", "LARM_TEST_MODE=capture-sleep-descendant")
+		descendantMode := "capture-sleep-descendant"
+		if mode == "capture-inherited-descriptor-late-output" {
+			descendantMode = "capture-late-output-descendant"
+		}
+		descendant.Env = append(os.Environ(), "LARM_TEST_CHILD=1", "LARM_TEST_MODE="+descendantMode)
 		descendant.Stdout = os.Stdout
 		descendant.Stderr = os.Stderr
 		if err := descendant.Start(); err != nil {
@@ -89,9 +111,25 @@ func runChild() {
 			os.Exit(2)
 		}
 		fmt.Fprintln(os.Stdout, "leader output")
+		if mode == "capture-inherited-descriptor-nonzero" {
+			time.Sleep(100 * time.Millisecond)
+			os.Exit(7)
+		}
+		if mode == "capture-inherited-descriptor-signaled" {
+			time.Sleep(100 * time.Millisecond)
+			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+			select {}
+		}
+		if mode == "capture-inherited-descriptor-late-output" {
+			time.Sleep(100 * time.Millisecond)
+		}
 		os.Exit(0)
 	case "capture-sleep-descendant":
 		time.Sleep(5 * time.Second)
+		os.Exit(0)
+	case "capture-late-output-descendant":
+		time.Sleep(5 * time.Second)
+		fmt.Fprintln(os.Stdout, "late descendant output")
 		os.Exit(0)
 	}
 	if mode == "die" {

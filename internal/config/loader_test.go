@@ -31,6 +31,31 @@ func TestLoadValidYAML(t *testing.T) {
 	}
 }
 
+func TestLoadAcceptsTypedReasoningForValidationReproduction(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "llama-server")
+	model := filepath.Join(dir, "model.gguf")
+	if err := os.WriteFile(binary, []byte("binary"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(model, []byte("model"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	content := strings.Replace(validYAML(model), "    top_p: 0.9\n", "    reasoning: on\n    extra_args:\n      - \"--jinja\"\n    top_p: 0.9\n", 1)
+	content = strings.Replace(content, "binary: /test/llama-server", "binary: "+binary, 1)
+	path := filepath.Join(dir, "models.yaml")
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Models["test"].Reasoning != "on" || len(cfg.Models["test"].ExtraArgs) != 1 || cfg.Models["test"].ExtraArgs[0] != "--jinja" {
+		t.Fatalf("typed reasoning reproduction config = %+v", cfg.Models["test"])
+	}
+}
+
 func TestLoadOptionalSamplingParameters(t *testing.T) {
 	dir := t.TempDir()
 	binary := filepath.Join(dir, "llama-server")

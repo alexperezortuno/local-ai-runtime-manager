@@ -1,0 +1,93 @@
+package runtime
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"testing"
+
+	"local-ai-runtime/internal/config"
+	"local-ai-runtime/internal/corecontract"
+	"local-ai-runtime/internal/inference"
+)
+
+// TestOptInRealManagerCapturedOutput is deliberately inert unless the operator
+// supplies an isolated config. It starts no GGUF backend during ordinary tests.
+func TestOptInRealManagerCapturedOutput(t *testing.T) {
+	if os.Getenv("LARM_REAL_VALIDATION") != "1" {
+		t.Skip("set LARM_REAL_VALIDATION=1 to run the opt-in backend validation")
+	}
+	configPath := os.Getenv("LARM_REAL_VALIDATION_CONFIG")
+	if configPath == "" {
+		t.Fatal("LARM_REAL_VALIDATION_CONFIG is required")
+	}
+	modelID := os.Getenv("LARM_REAL_VALIDATION_MODEL")
+	if modelID == "" {
+		modelID = "qwen3.8-27B"
+	}
+	expected := os.Getenv("LARM_REAL_VALIDATION_EXPECT")
+	if expected == "" {
+		expected = "failure"
+	}
+
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal, err := inference.OpenJournal(inference.JournalOptions{
+		Path:       cfg.Recovery.JournalPath,
+		Durability: cfg.Recovery.Durability,
+		MaxRecords: cfg.Recovery.MaxRecords,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := NewManager(cfg, journal)
+	defer func() {
+		_ = manager.Shutdown(context.Background())
+	}()
+
+	startErr := manager.Start(context.Background(), modelID)
+	if expected == "success" {
+		if startErr != nil {
+			t.Fatal(startErr)
+		}
+		t.Cleanup(func() {
+			_ = manager.Stop(context.Background(), modelID)
+		})
+	} else if startErr == nil {
+		t.Fatal("expected the isolated backend start to fail")
+	}
+
+	instances := manager.ProcessInstances()
+	if len(instances) != 1 {
+		t.Fatalf("process instances = %d, want one", len(instances))
+	}
+	instance := instances[0]
+	if instance.ProcessInstanceID == "" || instance.ModelID != modelID {
+		t.Fatalf("process identity metadata = %+v", instance)
+	}
+	output, ok := manager.CapturedOutput(instance.ProcessInstanceID)
+	if !ok || len(output) != 2 {
+		t.Fatalf("captured output available=%t streams=%d", ok, len(output))
+	}
+	stderr := output[1]
+	if stderr.Stream != OutputStderr {
+		t.Fatalf("stream order = %+v", output)
+	}
+	for _, stream := range output {
+		t.Logf("capture process_instance_id=%s model=%s pid=%d stream=%s bytes=%d truncated=%t", stream.ProcessInstanceID, stream.ModelID, stream.PID, stream.Stream, len(stream.Data), stream.Truncated)
+	}
+
+	if expected == "failure" {
+		if instance.ExitCode == nil || *instance.ExitCode != 1 || instance.WaitError != "nonzero_exit" {
+			t.Fatalf("failure wait evidence = %+v", instance)
+		}
+		if !bytes.Contains(stderr.Data, []byte("Unknown reasoning format: on")) {
+			t.Fatal("expected diagnostic was not present in captured stderr")
+		}
+		if instance.State != corecontract.ProcessFailed {
+			t.Fatalf("failure state = %s", instance.State)
+		}
+	}
+}
