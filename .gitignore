@@ -8,6 +8,9 @@ skills-lock.json
 .idea
 .DS_Store
 evidence/*
+!evidence/LARM-FIX-005-design.md
+!evidence/LARM-FIX-005-implementation-report.md
+evidence/
 configs/*
 !configs/models.example.yaml
 !configs/codex/
