@@ -42,6 +42,32 @@ make run
 
 También se puede indicar el archivo con `./bin/larm -config /ruta/models.yaml` o `LARM_CONFIG`. Se admiten `LARM_HOST`, `LARM_PORT` y `LARM_BINARY` como overrides. Los valores YAML pueden referenciar variables de entorno con `${NOMBRE}` (por ejemplo, `${MODEL_PATH}`). Los valores de ejemplo de `configs/models.example.yaml` reflejan perfiles de `ai-serve`; las rutas son marcadores y se deben sustituir por las locales.
 
+### Inspección y validación sin arrancar servicios
+
+La CLI permite revisar la configuración efectiva y los argumentos del backend sin
+crear listeners, procesos, leases, journals ni archivos de idempotencia:
+
+```bash
+larm config validate --config configs/models.yaml
+larm config inspect --config configs/models.yaml
+larm config inspect --config configs/models.yaml --model qwen3.8-27B --format json
+larm config args --config configs/models.yaml --model qwen3.8-27B
+```
+
+Los tres comandos aceptan `--format text` (predeterminado) y `--format json`.
+`config args` representa `args` como un array de strings y reutiliza exactamente
+el generador de argumentos de Runtime; no ejecuta `llama-server`, ni siquiera
+con `--help` o `--version`. Si se detecta un valor sensible, se reemplaza por
+`<redacted>` y la salida indica que no es una representación ejecutable
+íntegra. La detección cubre campos y flags habituales (`token`, `password`,
+`secret`, credenciales y claves privadas), pero no puede identificar secretos
+arbitrarios incrustados en una ruta, un `extra_args` sin un flag reconocible o
+el contenido de una variable de entorno no referenciada por un campo sensible.
+
+La validación read-only aplica la expansión de variables, defaults y validadores
+del loader. No comprueba capacidades de una versión concreta de
+`llama-server`; un YAML válido no demuestra compatibilidad con el binario.
+
 Ejemplo mínimo:
 
 ```yaml
