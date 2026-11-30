@@ -144,6 +144,20 @@ func TestInspectorShowsReasoningWarningsAndTextJSONContracts(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var validationOutput, validationStderr strings.Builder
+	if code := Run([]string{"validate", "--config", path, "--format", "json"}, &validationOutput, &validationStderr); code != 0 {
+		t.Fatalf("warning-only validation code=%d stdout=%q stderr=%q", code, validationOutput.String(), validationStderr.String())
+	}
+	var validationDocument struct {
+		Validation config.ValidationReport `json:"validation"`
+	}
+	if err := json.Unmarshal([]byte(validationOutput.String()), &validationDocument); err != nil {
+		t.Fatal(err)
+	}
+	if len(validationDocument.Validation.Errors) != 0 || len(validationDocument.Validation.Warnings) != 1 {
+		t.Fatalf("warning-only validation=%+v", validationDocument.Validation)
+	}
+
 	var text, stderr strings.Builder
 	if code := Run([]string{"inspect", "--config", path, "--model", "qwen3.8-27B"}, &text, &stderr); code != 0 {
 		t.Fatalf("text inspect code=%d stderr=%q", code, stderr.String())
@@ -208,6 +222,100 @@ func TestConfigurationErrorsRedactExpandedEnvironmentValues(t *testing.T) {
 	var document map[string]any
 	if err := json.Unmarshal([]byte(output.String()), &document); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestValidateReportsAllIndependentErrorsAndWarnings(t *testing.T) {
+	dir := t.TempDir()
+	modelPath := filepath.Join(dir, "model.gguf")
+	binary := filepath.Join(dir, "llama-server")
+	if err := os.WriteFile(modelPath, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf invoked > "+shellQuote(filepath.Join(dir, "invoked"))+"\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "invalid.yaml")
+	content := `server:
+  port: 0
+runtime:
+  binary: ` + yamlQuote(binary) + `
+models:
+  qwen3.8-27B:
+    path: ` + yamlQuote(modelPath) + `
+    port: 18069
+    context: 0
+    batch: 512
+    ubatch: 128
+    gpu_layers: "0"
+    parallel: 1
+    reasoning: off
+    top_p: 2
+  second:
+    path: ` + yamlQuote(modelPath) + `
+    port: 18069
+    context: 4096
+    batch: 512
+    ubatch: 128
+    gpu_layers: "0"
+    parallel: 1
+    reasoning: maybe
+`
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var output, stderr strings.Builder
+	if code := Run([]string{"validate", "--config", path, "--format", "json"}, &output, &stderr); code == 0 {
+		t.Fatal("invalid configuration unexpectedly succeeded")
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr=%q", stderr.String())
+	}
+	var document struct {
+		Valid      bool                     `json:"valid"`
+		Errors     []config.ValidationIssue `json:"errors"`
+		Warnings   []config.ValidationIssue `json:"-"`
+		Summary    map[string]any           `json:"summary"`
+		Validation config.ValidationReport  `json:"validation"`
+	}
+	if err := json.Unmarshal([]byte(output.String()), &document); err != nil {
+		t.Fatalf("stdout=%q: %v", output.String(), err)
+	}
+	if document.Valid || len(document.Errors) < 4 || len(document.Validation.Warnings) != 1 {
+		t.Fatalf("validation document=%+v", document)
+	}
+	if document.Summary["errors"] == nil || len(document.Errors) == 0 || document.Errors[0].Path != `models["qwen3.8-27B"].context` {
+		t.Fatalf("missing structured summary/path: %s", output.String())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "invoked")); !os.IsNotExist(err) {
+		t.Fatalf("backend was invoked: %v", err)
+	}
+	if _, err := os.Stat(path + ".idempotency.json"); !os.IsNotExist(err) {
+		t.Fatalf("validation created idempotency store: %v", err)
+	}
+}
+
+func TestInvalidYAMLStopsBeforeSemanticValidation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "broken.yaml")
+	if err := os.WriteFile(path, []byte("server:\n  host: [\nmodels:\n  broken:\n    context: 0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var output, stderr strings.Builder
+	if code := Run([]string{"validate", "--config", path, "--format", "json"}, &output, &stderr); code == 0 {
+		t.Fatal("invalid YAML unexpectedly succeeded")
+	}
+	var document struct {
+		Validation config.ValidationReport `json:"validation"`
+	}
+	if err := json.Unmarshal([]byte(output.String()), &document); err != nil {
+		t.Fatalf("stdout=%q: %v", output.String(), err)
+	}
+	if len(document.Validation.Errors) != 1 || document.Validation.Errors[0].Code != "yaml_decode" || len(document.Validation.Warnings) != 0 {
+		t.Fatalf("invalid YAML report=%+v", document.Validation)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr=%q", stderr.String())
 	}
 }
 

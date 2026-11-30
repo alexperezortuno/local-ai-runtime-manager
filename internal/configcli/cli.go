@@ -62,14 +62,14 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return usageError(stdout, stderr, *outputFormat, "unexpected argument "+strconv.Quote(flags.Arg(0)))
 	}
 
-	cfg, err := config.LoadReadOnly(*configPath)
-	if err != nil {
-		return commandError(stdout, stderr, *outputFormat, "configuration_invalid", safeError(err, *configPath))
+	cfg, validation := config.LoadReadOnlyReport(*configPath)
+	if validation.HasErrors() {
+		return validationError(stdout, stderr, *outputFormat, *configPath, validation)
 	}
 
 	switch command {
 	case "validate":
-		return renderValidate(cfg, stdout, stderr, *outputFormat, *configPath)
+		return renderValidate(cfg, validation, stdout, stderr, *outputFormat, *configPath)
 	case "inspect":
 		return renderInspect(cfg, *configPath, *modelID, *outputFormat, stdout, stderr)
 	case "args":
@@ -101,14 +101,16 @@ func printCommandUsage(w io.Writer, command string) {
 	_, _ = fmt.Fprintln(w)
 }
 
-func renderValidate(cfg config.Config, stdout, stderr io.Writer, outputFormat, path string) int {
-	warnings := reasoningWarnings(cfg, "")
+func renderValidate(cfg config.Config, validation config.ValidationReport, stdout, stderr io.Writer, outputFormat, path string) int {
+	warnings := validationWarningMessages(validation)
 	if outputFormat == formatJSON {
 		return writeJSON(stdout, map[string]any{
-			"command":  "config validate",
-			"valid":    true,
-			"config":   path,
-			"warnings": warnings,
+			"command":    "config validate",
+			"valid":      true,
+			"config":     path,
+			"warnings":   warnings,
+			"validation": validation,
+			"summary":    validationSummary(validation),
 			"notes": []string{
 				"backend capability probing was not performed",
 				"valid YAML does not establish compatibility with a particular llama-server version",
@@ -122,7 +124,69 @@ func renderValidate(cfg config.Config, stdout, stderr io.Writer, outputFormat, p
 	for _, warning := range warnings {
 		_, _ = fmt.Fprintln(stdout, "WARNING\t"+warning)
 	}
+	_, _ = fmt.Fprintf(stdout, "SUMMARY\terrors=%d warnings=%d\n", len(validation.Errors), len(validation.Warnings))
 	return 0
+}
+
+func validationWarningMessages(report config.ValidationReport) []string {
+	messages := make([]string, 0, len(report.Warnings))
+	for _, warning := range report.Warnings {
+		messages = append(messages, warning.Message)
+	}
+	return messages
+}
+
+func validationSummary(report config.ValidationReport) map[string]int {
+	return map[string]int{"errors": len(report.Errors), "warnings": len(report.Warnings)}
+}
+
+func validationError(stdout, stderr io.Writer, outputFormat, path string, report config.ValidationReport) int {
+	report = redactValidationReport(report, path)
+	if outputFormat == formatJSON {
+		if code := writeJSON(stdout, map[string]any{
+			"command": "configuration load",
+			"config":  path,
+			"valid":   false,
+			"error": map[string]string{
+				"code":    "configuration_invalid",
+				"message": firstValidationMessage(report),
+			},
+			"errors":     report.Errors,
+			"warnings":   validationWarningMessages(report),
+			"validation": report,
+			"summary":    validationSummary(report),
+		}, stderr); code != 0 {
+			return code
+		}
+		return 1
+	}
+	_, _ = fmt.Fprintln(stdout, "VALID\tFAIL")
+	_, _ = fmt.Fprintf(stdout, "CONFIG\t%s\n", path)
+	for _, issue := range report.Errors {
+		_, _ = fmt.Fprintf(stdout, "ERROR\t%s\t%s\t%s\n", issue.Code, issue.Path, issue.Message)
+	}
+	for _, issue := range report.Warnings {
+		_, _ = fmt.Fprintf(stdout, "WARNING\t%s\t%s\t%s\n", issue.Code, issue.Path, issue.Message)
+	}
+	_, _ = fmt.Fprintf(stdout, "SUMMARY\terrors=%d warnings=%d\n", len(report.Errors), len(report.Warnings))
+	return 1
+}
+
+func firstValidationMessage(report config.ValidationReport) string {
+	if len(report.Errors) == 0 {
+		return "configuration invalid"
+	}
+	return report.Errors[0].Message
+}
+
+func redactValidationReport(report config.ValidationReport, path string) config.ValidationReport {
+	for index := range report.Errors {
+		report.Errors[index].Message = safeError(errors.New(report.Errors[index].Message), path)
+	}
+	for index := range report.Warnings {
+		report.Warnings[index].Message = safeError(errors.New(report.Warnings[index].Message), path)
+	}
+	return report
 }
 
 func renderInspect(cfg config.Config, path, modelID, outputFormat string, stdout, stderr io.Writer) int {

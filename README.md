@@ -64,9 +64,20 @@ con `--help` o `--version`. Si se detecta un valor sensible, se reemplaza por
 arbitrarios incrustados en una ruta, un `extra_args` sin un flag reconocible o
 el contenido de una variable de entorno no referenciada por un campo sensible.
 
-La validación read-only aplica la expansión de variables, defaults y validadores
-del loader. No comprueba capacidades de una versión concreta de
-`llama-server`; un YAML válido no demuestra compatibilidad con el binario.
+La validación read-only aplica la expansión de variables, defaults y el mismo
+núcleo de validación semántica del arranque. Acumula errores independientes de
+todas las secciones y modelos, ordenados de forma determinista. Un YAML
+sintácticamente inválido o con tipos incompatibles se reporta como error de
+carga y no se intenta validar su estructura parcial. No comprueba capacidades
+de una versión concreta de `llama-server`; un YAML válido no demuestra
+compatibilidad con el binario.
+
+En JSON, `config validate` conserva `error` como resumen compatible y añade
+`errors`, `warnings`, `validation` y `summary`. `validation.errors` y
+`validation.warnings` contienen objetos `{code, path, message}`; `warnings`
+continúa siendo un array de textos para compatibilidad con FIX-004. Las rutas
+usan `models["id"]...` para que los puntos del identificador sean inequívocos.
+Los mensajes no incluyen valores de variables expandidas ni credenciales.
 
 Los campos de reasoning son opcionales e independientes:
 

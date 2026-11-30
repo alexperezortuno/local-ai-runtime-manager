@@ -162,7 +162,7 @@ func (m ModelConfig) TimeAliveDuration() time.Duration {
 
 var modelIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
-func (c *Config) Validate() error {
+func (c *Config) validateFailFast() error {
 	if c.Capacity.SystemMarginPercent == 0 {
 		c.Capacity.SystemMarginPercent = 10
 	}
@@ -602,7 +602,7 @@ func (m ModelConfig) EffectiveGPULayers() string {
 	return ""
 }
 
-func (c *Config) ValidateBackendOptions() error {
+func (c *Config) validateBackendOptionsFailFast() error {
 	needsInspection := false
 	for _, model := range c.Models {
 		if model.HasExtendedLlamaOptions() {
