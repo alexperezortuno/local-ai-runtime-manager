@@ -1,6 +1,36 @@
 server:
+  # Local API bind address. Optional; defaults to 127.0.0.1 and must remain loopback.
   host: "127.0.0.1"
+  # Local API port. Optional; defaults to 8090.
   port: 8090
+
+  # Separate LAN API listener. Optional; defaults to disabled.
+  # When enabled, host, port, Bearer auth, and a non-empty CIDR allowlist are required.
+  lan:
+    enabled: false
+    # Required when LAN is enabled; must be a specific, non-loopback IP (not 0.0.0.0).
+    host: "192.168.1.20"
+    # Required when LAN is enabled; must not conflict with another listener/model.
+    port: 8443
+    auth:
+      # Required when LAN is enabled; currently only "bearer" is supported.
+      type: "bearer"
+      # Required when LAN is enabled; names an environment variable containing API keys.
+      # Never put API keys directly in this YAML file.
+      api_keys_env: "LARM_LAN_API_KEYS"
+    access:
+      # Required when LAN is enabled; CIDRs allowed to connect to the LAN listener.
+      allow:
+        - "192.168.1.0/24"
+    tls:
+      # Optional. false starts HTTP and does not require certificate files.
+      # true starts HTTPS and requires a valid certificate/key pair below.
+      # If omitted, TLS stays enabled for compatibility with configs using cert/key.
+      enabled: false
+      # Required only when TLS is enabled (or enabled is omitted for legacy HTTPS).
+      # Use absolute paths. Leave unset for HTTP.
+      # cert_file: "/absolute/path/to/lan-cert.pem"
+      # key_file: "/absolute/path/to/lan-key.pem"
 
 runtime:
   backend: "llamacpp"
@@ -56,6 +86,7 @@ admin:
 models:
   code-fast:
     path: "/path/to/qwen-coder-14b.gguf"
+    host: "127.0.0.1"
     port: 18069
     context: 16384
     batch: 1024
@@ -67,7 +98,8 @@ models:
     temperature: 0.20
     top_p: 0.85
     top_k: 40
-    reasoning: "off"
+    # Preserve the historical --reasoning-format none contract explicitly.
+    reasoning_format: "none"
     keep_alive: false
     # keep_alive/time_alive also request one automatic background preload at startup.
     time_alive: "10m"
@@ -76,6 +108,7 @@ models:
 
   code-agent:
     path: "/path/to/qwen-coder-30b.gguf"
+    host: "127.0.0.1"
     port: 18070
     context: 32768
     batch: 1024
@@ -87,9 +120,9 @@ models:
     temperature: 0.15
     top_p: 0.85
     top_k: 40
-    reasoning: "off"
+    reasoning_format: "none"
     # keep_alive has precedence and also requests automatic background preload.
-     keep_alive: true
+    keep_alive: true
     time_alive: "0s" # keep_alive takes precedence
     extra_args:
       - "--jinja"

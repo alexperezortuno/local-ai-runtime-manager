@@ -41,6 +41,10 @@ func TestReadOnlyAdministrativeCommands(t *testing.T) {
 			_, _ = io.WriteString(w, `{"verdict":"FIT","model_id":"model-1","justification":["fixture"]}`)
 		case "/api/v1/capacity/evaluations":
 			_, _ = io.WriteString(w, `[{"model_id":"model-1","operation":"NEW_LOAD","verdict":"FIT","observation_state":"EVALUATED"}]`)
+		case "/api/v1/admission/metrics":
+			_, _ = io.WriteString(w, `{"evaluations":{"FIT":1},"admitted":1,"unknown_allowed":1}`)
+		case "/api/v1/admission/events":
+			_, _ = io.WriteString(w, `[{"type":"admission.continuation","verdict":"UNKNOWN","policy_authorized":true}]`)
 		case "/api/v1/recovery/incidents":
 			_, _ = io.WriteString(w, `[{"incident_id":"incident-1","status":"BLOCKED"}]`)
 		case "/api/v1/recovery/incidents/incident-1":
@@ -66,6 +70,8 @@ func TestReadOnlyAdministrativeCommands(t *testing.T) {
 		{"processes", []string{"-url", server.URL, "processes"}, `"process_instance_id": "process-1"`},
 		{"capacity", []string{"-url", server.URL, "capacity", "model-1"}, `"verdict": "FIT"`},
 		{"capacity evaluations", []string{"-url", server.URL, "capacity-evaluations"}, `"operation": "NEW_LOAD"`},
+		{"admission metrics", []string{"-url", server.URL, "admission-metrics"}, `"unknown_allowed": 1`},
+		{"admission events", []string{"-url", server.URL, "admission-events"}, `"policy_authorized": true`},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -255,13 +261,32 @@ func TestDoctorIsReadOnlyAndClassifiesStoppedServiceAsWarning(t *testing.T) {
 	if err := os.WriteFile(model, []byte("fixture"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	backendListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	backendPort := backendListener.Addr().(*net.TCPAddr).Port
+	if err := backendListener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	apiListener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	apiPort := apiListener.Addr().(*net.TCPAddr).Port
+	if err := apiListener.Close(); err != nil {
+		t.Fatal(err)
+	}
 	configPath := filepath.Join(dir, "models.yaml")
-	config := `runtime:
+	config := `server:
+  host: "127.0.0.1"
+  port: ` + strconv.Itoa(apiPort) + `
+runtime:
   binary: "` + os.Args[0] + `"
 models:
   model:
     path: "` + model + `"
-    port: 39101
+    port: ` + strconv.Itoa(backendPort) + `
     context: 1024
     batch: 128
     ubatch: 32
@@ -326,6 +351,64 @@ func TestDoctorPassesOccupiedPortForVerifiedRuntimeBackend(t *testing.T) {
 	if !strings.Contains(output.String(), "PORT_"+strconv.Itoa(port)+"\tPASS\tbackend port is occupied by the verified managed backend") {
 		t.Fatalf("doctor did not accept verified managed port: %q", output.String())
 	}
+}
+
+func TestDoctorLoadsExtendedLlamaConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	model := filepath.Join(dir, "model.gguf")
+	binary := filepath.Join(dir, "llama-server")
+	if err := os.WriteFile(model, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nif [ \"$1\" = \"--help\" ]; then echo '--n-predict --flash-attn --device --n-gpu-layers --split-mode --metrics --fit --cache-prompt --no-mmproj'; fi\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	apiPort := freePort(t)
+	backendPort := freePort(t)
+	configPath := filepath.Join(dir, "models.yaml")
+	config := `server:
+  port: ` + strconv.Itoa(apiPort) + `
+runtime:
+  binary: "` + binary + `"
+models:
+  model:
+    path: "` + model + `"
+    port: ` + strconv.Itoa(backendPort) + `
+    context: 1024
+    batch: 128
+    ubatch: 32
+    gpu_layers: "0"
+    parallel: 1
+    n_predict: 0
+    flash_attn: auto
+    device: none
+    split_mode: layer
+    metrics: false
+    fit: false
+    cache_prompt: false
+    no_nmproj: false
+`
+	if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var output, errors strings.Builder
+	if code := RunReadOnly([]string{"-config", configPath, "-url", "http://127.0.0.1:1", "doctor"}, &output, &errors); code != 0 {
+		t.Fatalf("doctor code=%d output=%q stderr=%q", code, output.String(), errors.String())
+	}
+	if !strings.Contains(output.String(), "CONFIG\tPASS") {
+		t.Fatalf("doctor rejected extended configuration: %q", output.String())
+	}
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	_ = listener.Close()
+	return port
 }
 
 func TestCheckModelPortsAcceptsOnlyVerifiedReadyRuntime(t *testing.T) {

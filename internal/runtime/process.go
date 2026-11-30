@@ -16,10 +16,13 @@ type process struct {
 	identity     osProcessIdentity
 	observed     map[int]string
 	instanceID   string
+	pid          int
 	processGroup int
 	observeMu    sync.Mutex
 	signalsMu    sync.Mutex
 	signals      []string
+	modelID      string
+	output       *processOutputCapture
 }
 
 type processWaitResult struct {
@@ -31,8 +34,9 @@ type processWaitResult struct {
 }
 
 type processStartError struct {
-	kind string
-	err  error
+	kind    string
+	err     error
+	process *process
 }
 
 func (e *processStartError) Error() string { return e.err.Error() }
@@ -43,30 +47,48 @@ const (
 	processStartIdentityError = "identity"
 )
 
-func startProcess(binary string, args []string, instanceID string) (*process, error) {
+func startProcess(binary string, args []string, instanceID, modelID string) (*process, error) {
 	cmd := exec.Command(binary, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
+	output, err := newProcessOutputCapture()
+	if err != nil {
 		return nil, &processStartError{kind: processStartSpawnError, err: err}
 	}
+	// Explicit *os.File endpoints keep os/exec from installing copy goroutines.
+	cmd.Stdout = output.stdoutWriter
+	cmd.Stderr = output.stderrWriter
+	if err := cmd.Start(); err != nil {
+		output.closePipeWriters()
+		output.finish(processOutputDrain)
+		return nil, &processStartError{kind: processStartSpawnError, err: err}
+	}
+	// The child owns the inherited descriptors after Start; the parent only
+	// retains the readers used by the bounded capture.
+	output.closePipeWriters()
+	p := &process{cmd: cmd, done: make(chan struct{}), instanceID: instanceID, modelID: modelID, pid: cmd.Process.Pid, output: output}
 	identity, err := processIdentity(cmd.Process.Pid)
 	if err != nil {
 		// Do not signal a process whose identity has not been verified. Reap the
 		// child without introducing an unsafe PID-based cleanup path.
-		go func() { _ = cmd.Wait() }()
-		return nil, &processStartError{kind: processStartIdentityError, err: err}
+		go waitProcess(p)
+		return nil, &processStartError{kind: processStartIdentityError, err: err, process: p}
 	}
 	if identity.PGID != identity.PID {
-		go func() { _ = cmd.Wait() }()
-		return nil, &processStartError{kind: processStartIdentityError, err: errors.New("started process is not the leader of its isolated process group")}
+		go waitProcess(p)
+		return nil, &processStartError{kind: processStartIdentityError, err: errors.New("started process is not the leader of its isolated process group"), process: p}
 	}
-	p := &process{cmd: cmd, done: make(chan struct{}), identity: identity, observed: map[int]string{identity.PID: identity.Start}, instanceID: instanceID, processGroup: identity.PGID}
-	go func() {
-		err := cmd.Wait()
-		p.wait = collectWaitResult(err, cmd.ProcessState)
-		close(p.done)
-	}()
+	p.identity = identity
+	p.observed = map[int]string{identity.PID: identity.Start}
+	p.processGroup = identity.PGID
+	go waitProcess(p)
 	return p, nil
+}
+
+func waitProcess(p *process) {
+	err := p.cmd.Wait()
+	p.wait = collectWaitResult(err, p.cmd.ProcessState)
+	close(p.done)
+	p.output.finish(processOutputDrain)
 }
 
 func (p *process) waitError() error {

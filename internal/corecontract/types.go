@@ -252,6 +252,35 @@ const (
 	StartupDiagnosticUnknown            StartupDiagnosticCategory = "UNKNOWN"
 )
 
+type StartupOutputSource string
+
+const (
+	StartupOutputStderr StartupOutputSource = "stderr"
+	StartupOutputStdout StartupOutputSource = "stdout"
+	StartupOutputNone   StartupOutputSource = "none"
+)
+
+type StartupOutputCaptureState string
+
+const (
+	StartupOutputComplete    StartupOutputCaptureState = "complete"
+	StartupOutputPartial     StartupOutputCaptureState = "partial"
+	StartupOutputExpired     StartupOutputCaptureState = "expired"
+	StartupOutputEmpty       StartupOutputCaptureState = "empty"
+	StartupOutputUnavailable StartupOutputCaptureState = "unavailable"
+)
+
+// StartupOutputDiagnostic is a bounded, sanitized derivative of backend
+// output. It is not the captured stdout/stderr buffer.
+type StartupOutputDiagnostic struct {
+	ProcessInstanceID string                    `json:"process_instance_id"`
+	Source            StartupOutputSource       `json:"source"`
+	CaptureState      StartupOutputCaptureState `json:"capture_state"`
+	Message           string                    `json:"message,omitempty"`
+	Truncated         bool                      `json:"truncated,omitempty"`
+	Definitive        bool                      `json:"definitive"`
+}
+
 type ProcessInstance struct {
 	SchemaVersion             string                    `json:"schema_version"`
 	ProcessInstanceID         string                    `json:"process_instance_id"`
@@ -276,6 +305,7 @@ type ProcessInstance struct {
 	StartupDiagnostic         StartupDiagnosticCategory `json:"startup_diagnostic,omitempty"`
 	StartupCancellationReason string                    `json:"startup_cancellation_reason,omitempty"`
 	StartupError              string                    `json:"startup_error,omitempty"`
+	StartupOutputDiagnostic   *StartupOutputDiagnostic  `json:"startup_output_diagnostic,omitempty"`
 	WaitError                 string                    `json:"wait_error,omitempty"`
 	ExitCode                  *int                      `json:"exit_code,omitempty"`
 	TerminationSignal         string                    `json:"termination_signal,omitempty"`

@@ -7,9 +7,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -18,6 +20,10 @@ import (
 	"local-ai-runtime/internal/config"
 	"local-ai-runtime/internal/corecontract"
 )
+
+func ptr[T any](value T) *T {
+	return &value
+}
 
 func TestMain(m *testing.M) {
 	if os.Getenv("LARM_TEST_CHILD") == "1" {
@@ -30,10 +36,104 @@ func TestMain(m *testing.M) {
 func runChild() {
 	mode := os.Getenv("LARM_TEST_MODE")
 	port := os.Getenv("LARM_TEST_PORT")
+	message := "fixture"
 	for i, arg := range os.Args {
 		if arg == "--port" && i+1 < len(os.Args) {
 			port = os.Args[i+1]
 		}
+		if arg == "--fixture-message" && i+1 < len(os.Args) {
+			message = os.Args[i+1]
+		}
+	}
+	switch mode {
+	case "capture-stdout":
+		fmt.Fprintln(os.Stdout, message+" stdout")
+		os.Exit(0)
+	case "capture-stderr":
+		fmt.Fprintln(os.Stderr, message+" stderr")
+		os.Exit(0)
+	case "capture-both":
+		var writers sync.WaitGroup
+		writers.Add(2)
+		go func() { defer writers.Done(); fmt.Fprintln(os.Stdout, message+" stdout") }()
+		go func() { defer writers.Done(); fmt.Fprintln(os.Stderr, message+" stderr") }()
+		writers.Wait()
+		os.Exit(0)
+	case "capture-log-file":
+		logPath := ""
+		for i, arg := range os.Args {
+			if arg == "--fixture-log" && i+1 < len(os.Args) {
+				logPath = os.Args[i+1]
+			}
+		}
+		fmt.Fprintln(os.Stdout, message+" stdout")
+		fmt.Fprintln(os.Stderr, message+" stderr")
+		if logPath == "" {
+			fmt.Fprintln(os.Stderr, "missing fixture log path")
+			os.Exit(2)
+		}
+		if err := os.WriteFile(logPath, []byte(message+" log\n"), 0600); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		os.Exit(0)
+	case "capture-invalid":
+		fmt.Fprintln(os.Stderr, "Unknown reasoning format: on")
+		os.Exit(1)
+	case "capture-startup-stdout":
+		fmt.Fprintln(os.Stdout, "startup failure from stdout")
+		os.Exit(1)
+	case "capture-volume":
+		payload := strings.Repeat("x", 256*1024)
+		var writers sync.WaitGroup
+		writers.Add(2)
+		go func() { defer writers.Done(); _, _ = fmt.Fprint(os.Stdout, payload) }()
+		go func() { defer writers.Done(); _, _ = fmt.Fprint(os.Stderr, payload) }()
+		writers.Wait()
+		os.Exit(0)
+	case "capture-stream":
+		for i := 0; i < 200; i++ {
+			fmt.Fprintf(os.Stdout, "stdout-%d\n", i)
+			fmt.Fprintf(os.Stderr, "stderr-%d\n", i)
+			time.Sleep(time.Millisecond)
+		}
+		os.Exit(0)
+	case "capture-no-output":
+		os.Exit(0)
+	case "capture-inherited-descriptor", "capture-inherited-descriptor-nonzero", "capture-inherited-descriptor-signaled", "capture-inherited-descriptor-late-output":
+		descendant := exec.Command(os.Args[0])
+		descendantMode := "capture-sleep-descendant"
+		if mode == "capture-inherited-descriptor-late-output" {
+			descendantMode = "capture-late-output-descendant"
+		}
+		descendant.Env = append(os.Environ(), "LARM_TEST_CHILD=1", "LARM_TEST_MODE="+descendantMode)
+		descendant.Stdout = os.Stdout
+		descendant.Stderr = os.Stderr
+		if err := descendant.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		fmt.Fprintln(os.Stdout, "leader output")
+		if mode == "capture-inherited-descriptor-nonzero" {
+			time.Sleep(100 * time.Millisecond)
+			os.Exit(7)
+		}
+		if mode == "capture-inherited-descriptor-signaled" {
+			time.Sleep(100 * time.Millisecond)
+			_ = syscall.Kill(os.Getpid(), syscall.SIGTERM)
+			select {}
+		}
+		if mode == "capture-inherited-descriptor-late-output" {
+			time.Sleep(100 * time.Millisecond)
+		}
+		os.Exit(0)
+	case "capture-sleep-descendant":
+		time.Sleep(5 * time.Second)
+		os.Exit(0)
+	case "capture-late-output-descendant":
+		time.Sleep(5 * time.Second)
+		fmt.Fprintln(os.Stdout, "late descendant output")
+		os.Exit(0)
 	}
 	if mode == "die" {
 		time.Sleep(250 * time.Millisecond)
@@ -334,7 +434,7 @@ func testManager(t *testing.T, mode string, modelCount int, startup, shutdown ti
 	configured := make(map[string]config.ModelConfig, modelCount)
 	for i := 0; i < modelCount; i++ {
 		id := fmt.Sprintf("model-%d", i+1)
-		configured[id] = config.ModelConfig{Path: modelPath, Port: ports[i], Context: 4096, Batch: 512, UBatch: 128, GPULayers: "all", Parallel: 1, Temperature: 0.2, TopP: 0.9, TopK: 40}
+		configured[id] = config.ModelConfig{Path: modelPath, Port: ports[i], Context: 4096, Batch: 512, UBatch: 128, GPULayers: "all", Parallel: 1, Temperature: ptr(0.2), TopP: ptr(0.9), TopK: ptr(40)}
 	}
 	cfg := config.Config{Runtime: config.RuntimeConfig{Backend: "llamacpp", Binary: binary, StartupTimeout: startup.String(), ShutdownTimeout: shutdown.String()}, Models: configured}
 	m := NewManager(cfg)

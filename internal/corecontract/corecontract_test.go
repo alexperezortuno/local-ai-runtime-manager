@@ -189,6 +189,32 @@ func TestProcessInstanceIdentityAndTermination(t *testing.T) {
 	}
 }
 
+func TestStartupOutputDiagnosticContract(t *testing.T) {
+	p := ProcessInstance{
+		SchemaVersion: ContractVersion, ProcessInstanceID: testID("030"),
+		OwnerInstanceID: testID("031"), ModelID: "model-a",
+		ConfigFingerprint: "sha256:test", State: ProcessFailed,
+		RecoveryState: RecoveryNormal,
+		StartupOutputDiagnostic: &StartupOutputDiagnostic{
+			ProcessInstanceID: testID("030"), Source: StartupOutputStderr,
+			CaptureState: StartupOutputComplete, Message: "backend failure",
+			Definitive: true,
+		},
+	}
+	if err := ValidateProcessInstance(p); err != nil {
+		t.Fatalf("valid startup output diagnostic: %v", err)
+	}
+	p.StartupOutputDiagnostic.ProcessInstanceID = testID("032")
+	if err := ValidateProcessInstance(p); err == nil {
+		t.Fatal("diagnostic with another process instance was accepted")
+	}
+	p.StartupOutputDiagnostic.ProcessInstanceID = p.ProcessInstanceID
+	p.StartupOutputDiagnostic.CaptureState = StartupOutputPartial
+	if err := ValidateProcessInstance(p); err == nil {
+		t.Fatal("partial diagnostic marked definitive was accepted")
+	}
+}
+
 func TestLateEventsCannotReactivateTerminalInference(t *testing.T) {
 	current := inference(testID("101"), TransportCompleted, SemanticSucceeded)
 	proposed := current
