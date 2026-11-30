@@ -68,6 +68,24 @@ La validación read-only aplica la expansión de variables, defaults y validador
 del loader. No comprueba capacidades de una versión concreta de
 `llama-server`; un YAML válido no demuestra compatibilidad con el binario.
 
+Los campos de reasoning son opcionales e independientes:
+
+| YAML | Argumento |
+|---|---|
+| `reasoning: on\|off\|auto` | `--reasoning` |
+| `reasoning_format: auto\|none\|deepseek\|deepseek-legacy` | `--reasoning-format` |
+| `reasoning_effort: low\|medium\|high` | `--reasoning-effort` |
+
+Un campo ausente no genera ningún argumento. Los valores legacy de formato
+escritos en `reasoning` (`none`, `deepseek`, `deepseek-legacy`) siguen siendo
+aceptados y se muestran con advertencia; se recomienda moverlos a
+`reasoning_format`. `off` y `auto` ahora son valores de activación y el
+inspector advierte que las versiones anteriores los serializaban como formato.
+Para conservar ese contrato anterior, use explícitamente
+`reasoning_format: "none"` o `reasoning_format: "auto"`. Esta lista no implica
+compatibilidad universal: cada versión de `llama-server` debe verificarse por
+separado.
+
 Ejemplo mínimo:
 
 ```yaml
@@ -94,7 +112,9 @@ models:
     temperature: 0.2
     top_p: 0.85
     top_k: 40
-    reasoning: "off"
+    reasoning: "on"
+    reasoning_format: "deepseek"
+    reasoning_effort: "medium"
     extra_args: ["--jinja"]
     keep_alive: false
     time_alive: "5m"

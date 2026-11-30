@@ -148,6 +148,8 @@ type ModelConfig struct {
 	NoNMProj         *bool    `yaml:"no_nmproj"`
 	LogFile          string   `yaml:"log_file"`
 	Reasoning        string   `yaml:"reasoning"`
+	ReasoningFormat  string   `yaml:"reasoning_format"`
+	ReasoningEffort  string   `yaml:"reasoning_effort"`
 	ExtraArgs        []string `yaml:"extra_args"`
 	KeepAlive        bool     `yaml:"keep_alive"`
 	TimeAlive        string   `yaml:"time_alive"`
@@ -432,6 +434,9 @@ func (c *Config) Validate() error {
 		if model.SplitMode != nil && !oneOf(*model.SplitMode, "none", "layer", "row", "tensor") {
 			return fmt.Errorf("models.%s.split_mode must be none, layer, row or tensor", id)
 		}
+		if err := validateReasoning(id, model); err != nil {
+			return err
+		}
 		if err := validateExtraArgs(id, model); err != nil {
 			return err
 		}
@@ -475,6 +480,42 @@ func validateDevice(value string) error {
 	return nil
 }
 
+func validateReasoning(id string, model ModelConfig) error {
+	if model.Reasoning != "" && !oneOf(model.Reasoning, "on", "off", "auto", "none", "deepseek", "deepseek-legacy") {
+		return fmt.Errorf("models.%s.reasoning must be on, off or auto; legacy format values are none, deepseek or deepseek-legacy", id)
+	}
+	if model.ReasoningFormat != "" && !oneOf(model.ReasoningFormat, "auto", "none", "deepseek", "deepseek-legacy") {
+		return fmt.Errorf("models.%s.reasoning_format must be auto, none, deepseek or deepseek-legacy", id)
+	}
+	if model.ReasoningEffort != "" && !oneOf(model.ReasoningEffort, "low", "medium", "high") {
+		return fmt.Errorf("models.%s.reasoning_effort must be low, medium or high", id)
+	}
+	if model.UsesLegacyReasoningFormat() && model.ReasoningFormat != "" {
+		return fmt.Errorf("models.%s.reasoning is a legacy format value and conflicts with reasoning_format; use reasoning_format only", id)
+	}
+	return nil
+}
+
+// UsesLegacyReasoningFormat identifies the old overloaded reasoning field.
+func (m ModelConfig) UsesLegacyReasoningFormat() bool {
+	return oneOf(m.Reasoning, "none", "deepseek", "deepseek-legacy")
+}
+
+// ReasoningWarnings describes migrations that cannot be inferred from YAML.
+func (m ModelConfig) ReasoningWarnings() []string {
+	warnings := make([]string, 0, 2)
+	if m.UsesLegacyReasoningFormat() {
+		warnings = append(warnings, fmt.Sprintf("reasoning: %q is a legacy format value; use reasoning_format: %q", m.Reasoning, m.Reasoning))
+	}
+	if m.Reasoning == "off" {
+		warnings = append(warnings, `reasoning: "off" now emits --reasoning off; previous versions emitted --reasoning-format none. Use reasoning_format: "none" to preserve the previous format contract.`)
+	}
+	if m.Reasoning == "auto" {
+		warnings = append(warnings, `reasoning: "auto" now emits --reasoning auto; previous versions emitted --reasoning-format auto. Use reasoning_format: "auto" to preserve the previous format contract.`)
+	}
+	return warnings
+}
+
 func validateExtraArgs(id string, model ModelConfig) error {
 	flags := map[string]string{}
 	add := func(parameter string, names ...string) {
@@ -508,7 +549,21 @@ func validateExtraArgs(id string, model ModelConfig) error {
 	add("no_nmproj", "--mmproj-auto", "--no-mmproj", "--no-mmproj-auto")
 	add("log_file", "--log-file")
 	add("alias", "--alias")
-	add("reasoning", "--reasoning-format")
+	// Reasoning flags are reserved only when their typed counterpart is set.
+	// Existing extra_args-only configurations must remain valid.
+	if model.Reasoning != "" {
+		if model.UsesLegacyReasoningFormat() {
+			add("reasoning (legacy format)", "--reasoning-format")
+		} else {
+			add("reasoning", "--reasoning")
+		}
+	}
+	if model.ReasoningFormat != "" {
+		add("reasoning_format", "--reasoning-format")
+	}
+	if model.ReasoningEffort != "" {
+		add("reasoning_effort", "--reasoning-effort")
+	}
 
 	for _, raw := range model.ExtraArgs {
 		flag := strings.TrimSpace(raw)

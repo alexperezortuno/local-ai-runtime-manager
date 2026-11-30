@@ -69,7 +69,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 	switch command {
 	case "validate":
-		return renderValidate(stdout, stderr, *outputFormat, *configPath)
+		return renderValidate(cfg, stdout, stderr, *outputFormat, *configPath)
 	case "inspect":
 		return renderInspect(cfg, *configPath, *modelID, *outputFormat, stdout, stderr)
 	case "args":
@@ -101,12 +101,14 @@ func printCommandUsage(w io.Writer, command string) {
 	_, _ = fmt.Fprintln(w)
 }
 
-func renderValidate(stdout, stderr io.Writer, outputFormat, path string) int {
+func renderValidate(cfg config.Config, stdout, stderr io.Writer, outputFormat, path string) int {
+	warnings := reasoningWarnings(cfg, "")
 	if outputFormat == formatJSON {
 		return writeJSON(stdout, map[string]any{
-			"command": "config validate",
-			"valid":   true,
-			"config":  path,
+			"command":  "config validate",
+			"valid":    true,
+			"config":   path,
+			"warnings": warnings,
 			"notes": []string{
 				"backend capability probing was not performed",
 				"valid YAML does not establish compatibility with a particular llama-server version",
@@ -117,6 +119,9 @@ func renderValidate(stdout, stderr io.Writer, outputFormat, path string) int {
 	_, _ = fmt.Fprintf(stdout, "CONFIG\t%s\n", path)
 	_, _ = fmt.Fprintln(stdout, "BACKEND_PROBE\tNOT_PERFORMED")
 	_, _ = fmt.Fprintln(stdout, "NOTE\tYAML validity does not establish compatibility with a particular llama-server version")
+	for _, warning := range warnings {
+		_, _ = fmt.Fprintln(stdout, "WARNING\t"+warning)
+	}
 	return 0
 }
 
@@ -153,6 +158,7 @@ func renderArgs(cfg config.Config, path, modelID, outputFormat string, stdout, s
 		"redacted":       len(redactions) > 0,
 		"redactions":     redactions,
 		"representation": representation,
+		"warnings":       reasoningWarnings(cfg, modelID),
 	}
 	if outputFormat == formatJSON {
 		return writeJSON(stdout, value, stderr)
@@ -165,6 +171,9 @@ func renderArgs(cfg config.Config, path, modelID, outputFormat string, stdout, s
 	_, _ = fmt.Fprintln(stdout, "DYNAMIC_ARGS\tnone")
 	if len(redactions) > 0 {
 		_, _ = fmt.Fprintln(stdout, "WARNING\toutput contains redacted values and is not an executable representation")
+	}
+	for _, warning := range reasoningWarnings(cfg, modelID) {
+		_, _ = fmt.Fprintln(stdout, "WARNING\t"+warning)
 	}
 	return 0
 }
@@ -198,6 +207,7 @@ func effectiveConfig(cfg config.Config, path, modelID string) (map[string]any, e
 			"model":          model,
 			"provenance":     provenance,
 			"redacted":       containsRedaction(model) || containsRedaction(document["runtime"]),
+			"warnings":       reasoningWarnings(cfg, modelID),
 			"representation": "effective loader configuration; runtime-only decisions are not included",
 		}, nil
 	}
@@ -207,8 +217,32 @@ func effectiveConfig(cfg config.Config, path, modelID string) (map[string]any, e
 		"effective":      document,
 		"provenance":     provenance,
 		"redacted":       containsRedaction(document),
+		"warnings":       reasoningWarnings(cfg, ""),
 		"representation": "effective loader configuration; runtime-only decisions are not included",
 	}, nil
+}
+
+func reasoningWarnings(cfg config.Config, modelID string) []string {
+	warnings := make([]string, 0)
+	if modelID != "" {
+		if model, ok := cfg.Models[modelID]; ok {
+			for _, warning := range model.ReasoningWarnings() {
+				warnings = append(warnings, "models."+modelID+": "+warning)
+			}
+		}
+		return warnings
+	}
+	ids := make([]string, 0, len(cfg.Models))
+	for id := range cfg.Models {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		for _, warning := range cfg.Models[id].ReasoningWarnings() {
+			warnings = append(warnings, "models."+id+": "+warning)
+		}
+	}
+	return warnings
 }
 
 type provenance struct {

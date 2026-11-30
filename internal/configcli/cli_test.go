@@ -124,8 +124,47 @@ func TestArgsUsesRuntimeGeneratorAndPreservesReasoningAndSpecialCharacters(t *te
 	if !slices.Equal(document.Args, expected) || len(document.DynamicArgs) != 0 || document.Redacted {
 		t.Fatalf("args=%v expected=%v dynamic=%v redacted=%v", document.Args, expected, document.DynamicArgs, document.Redacted)
 	}
-	if !slices.Contains(document.Args, "--reasoning-format") || !slices.Contains(document.Args, "on") || !slices.Contains(document.Args, "value with spaces") {
+	if !slices.Contains(document.Args, "--reasoning") || !slices.Contains(document.Args, "on") || !slices.Contains(document.Args, "value with spaces") {
 		t.Fatalf("reasoning or special argument missing: %v", document.Args)
+	}
+}
+
+func TestInspectorShowsReasoningWarningsAndTextJSONContracts(t *testing.T) {
+	dir := t.TempDir()
+	modelPath := filepath.Join(dir, "model.gguf")
+	binary := filepath.Join(dir, "llama-server")
+	_ = os.WriteFile(modelPath, []byte("fixture"), 0600)
+	_ = os.WriteFile(binary, []byte("#!/bin/sh\n"), 0755)
+	path := writeConfig(t, dir, binary, modelPath, "")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(data), `reasoning: "on"`, `reasoning: "off"`, 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var text, stderr strings.Builder
+	if code := Run([]string{"inspect", "--config", path, "--model", "qwen3.8-27B"}, &text, &stderr); code != 0 {
+		t.Fatalf("text inspect code=%d stderr=%q", code, stderr.String())
+	}
+	if !strings.Contains(text.String(), "warnings") || stderr.Len() != 0 {
+		t.Fatalf("text warning=%q stderr=%q", text.String(), stderr.String())
+	}
+
+	var output strings.Builder
+	if code := Run([]string{"args", "--config", path, "--model", "qwen3.8-27B", "--format", "json"}, &output, &stderr); code != 0 {
+		t.Fatalf("JSON args code=%d stderr=%q", code, stderr.String())
+	}
+	var document struct {
+		Args     []string `json:"args"`
+		Warnings []string `json:"warnings"`
+	}
+	if err := json.Unmarshal([]byte(output.String()), &document); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(document.Args, "--reasoning") || !slices.Contains(document.Warnings, `models.qwen3.8-27B: reasoning: "off" now emits --reasoning off; previous versions emitted --reasoning-format none. Use reasoning_format: "none" to preserve the previous format contract.`) {
+		t.Fatalf("JSON reasoning representation=%+v", document)
 	}
 }
 

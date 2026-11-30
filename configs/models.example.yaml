@@ -98,7 +98,8 @@ models:
     temperature: 0.20
     top_p: 0.85
     top_k: 40
-    reasoning: "off"
+    # Preserve the historical --reasoning-format none contract explicitly.
+    reasoning_format: "none"
     keep_alive: false
     # keep_alive/time_alive also request one automatic background preload at startup.
     time_alive: "10m"
@@ -119,7 +120,7 @@ models:
     temperature: 0.15
     top_p: 0.85
     top_k: 40
-    reasoning: "off"
+    reasoning_format: "none"
     # keep_alive has precedence and also requests automatic background preload.
     keep_alive: true
     time_alive: "0s" # keep_alive takes precedence

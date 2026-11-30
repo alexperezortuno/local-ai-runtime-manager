@@ -87,11 +87,17 @@ func Args(model config.ModelConfig) []string {
 	}
 
 	if model.Reasoning != "" {
-		reasoning := model.Reasoning
-		if reasoning == "off" {
-			reasoning = "none"
+		if model.UsesLegacyReasoningFormat() {
+			args = append(args, "--reasoning-format", model.Reasoning)
+		} else {
+			args = append(args, "--reasoning", model.Reasoning)
 		}
-		args = append(args, "--reasoning-format", reasoning)
+	}
+	if model.ReasoningFormat != "" {
+		args = append(args, "--reasoning-format", model.ReasoningFormat)
+	}
+	if model.ReasoningEffort != "" {
+		args = append(args, "--reasoning-effort", model.ReasoningEffort)
 	}
 	return append(args, model.ExtraArgs...)
 }
