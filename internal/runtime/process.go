@@ -50,14 +50,21 @@ const (
 func startProcess(binary string, args []string, instanceID, modelID string) (*process, error) {
 	cmd := exec.Command(binary, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	// Bound os/exec's copier when a descendant inherits stdout/stderr.
-	cmd.WaitDelay = processOutputDrain
-	output := newProcessOutputCapture()
-	cmd.Stdout = output.stdout
-	cmd.Stderr = output.stderr
-	if err := cmd.Start(); err != nil {
+	output, err := newProcessOutputCapture()
+	if err != nil {
 		return nil, &processStartError{kind: processStartSpawnError, err: err}
 	}
+	// Explicit *os.File endpoints keep os/exec from installing copy goroutines.
+	cmd.Stdout = output.stdoutWriter
+	cmd.Stderr = output.stderrWriter
+	if err := cmd.Start(); err != nil {
+		output.closePipeWriters()
+		output.finish(processOutputDrain)
+		return nil, &processStartError{kind: processStartSpawnError, err: err}
+	}
+	// The child owns the inherited descriptors after Start; the parent only
+	// retains the readers used by the bounded capture.
+	output.closePipeWriters()
 	p := &process{cmd: cmd, done: make(chan struct{}), instanceID: instanceID, modelID: modelID, pid: cmd.Process.Pid, output: output}
 	identity, err := processIdentity(cmd.Process.Pid)
 	if err != nil {
@@ -81,6 +88,7 @@ func waitProcess(p *process) {
 	err := p.cmd.Wait()
 	p.wait = collectWaitResult(err, p.cmd.ProcessState)
 	close(p.done)
+	p.output.finish(processOutputDrain)
 }
 
 func (p *process) waitError() error {

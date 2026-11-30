@@ -35,21 +35,24 @@ No se añade ninguna propiedad YAML.
 
 ## Concurrencia y `cmd.Wait()`
 
-Cada stream usa el copiador independiente de `os/exec` y un writer limitado
-con `sync.RWMutex`. Las escrituras y snapshots concurrentes son seguras. El
-writer nunca escribe a disco.
+Cada stream usa un `os.Pipe()` explícito: el extremo `*os.File` de escritura se
+asigna a `cmd.Stdout` o `cmd.Stderr` y un lector propio alimenta el writer
+limitado con `sync.RWMutex`. Las escrituras y snapshots concurrentes son
+seguras. El writer nunca escribe a disco.
 
 `cmd.Wait()` continúa ejecutándose una sola vez en la goroutine supervisora.
-`cmd.WaitDelay` se fija en 100 ms para acotar la espera del copiador de
-`os/exec` cuando un descendiente hereda un descriptor abierto. La evidencia
-de terminación sigue dependiendo de la identidad verificada, `Wait()` y la
-observación del grupo/descendientes; la salida capturada no autoriza señales,
-recovery ni estados terminales.
+Como los destinos son archivos explícitos, `os/exec` no instala copiadores
+internos y el resultado de `cmd.Wait()` se publica al finalizar el líder. La
+captura se drena en paralelo durante como máximo 100 ms después de ese
+resultado. La evidencia de terminación sigue dependiendo de la identidad
+verificada, `Wait()` y la observación del grupo/descendientes; la salida
+capturada no autoriza señales, recovery ni estados terminales.
 
-El `WaitDelay` puede descartar datos que todavía lleguen después de ese
-intervalo desde un descendiente. Esa limitación evita que stdout/stderr
-bloqueen el ciclo de vida indefinidamente. La salida ya escrita por el líder
-se drena normalmente antes de cerrar la espera.
+`CapturedOutput` puede ser parcial mientras el drenaje está pendiente. Si un
+descendiente conserva un descriptor, se cierran los lectores al vencer el
+límite y el estado interno de captura queda `expired`; esto no se expone en
+HTTP ni journals. `Truncated` solo significa superar 64 KiB y no se usa como
+evidencia de terminación física.
 
 ## Seguridad
 
