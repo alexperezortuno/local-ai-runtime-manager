@@ -23,12 +23,16 @@ import (
 	"local-ai-runtime/internal/api"
 	"local-ai-runtime/internal/capacity"
 	"local-ai-runtime/internal/config"
+	"local-ai-runtime/internal/configcli"
 	"local-ai-runtime/internal/inference"
 	runtime "local-ai-runtime/internal/runtime"
 	"local-ai-runtime/internal/scheduler"
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "config" {
+		os.Exit(configcli.Run(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "admin" {
 		os.Exit(admincli.Run(os.Args[2:], os.Stdout, os.Stderr))
 	}

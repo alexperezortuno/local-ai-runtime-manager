@@ -12,6 +12,17 @@ import (
 )
 
 func Load(path string) (Config, error) {
+	return load(path, true)
+}
+
+// LoadReadOnly applies the same YAML decoding, environment expansion, defaults,
+// and structural validation as Load without probing or executing the backend.
+// It is intended for configuration inspection and validation commands.
+func LoadReadOnly(path string) (Config, error) {
+	return load(path, false)
+}
+
+func load(path string, checkBackendOptions bool) (Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return Config{}, err
@@ -43,8 +54,10 @@ func Load(path string) (Config, error) {
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
-	if err := cfg.ValidateBackendOptions(); err != nil {
-		return Config{}, err
+	if checkBackendOptions {
+		if err := cfg.ValidateBackendOptions(); err != nil {
+			return Config{}, err
+		}
 	}
 	if cfg.Server.LAN.Enabled {
 		if cfg.Server.LAN.TLS.UsesTLS() {
