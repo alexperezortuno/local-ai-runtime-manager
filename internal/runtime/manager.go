@@ -38,6 +38,7 @@ type Manager struct {
 	procs          map[string]*process
 	finishedProc   *process
 	finishedModel  string
+	terminalOutput map[string]*process
 	started        time.Time
 	modelStates    map[string]State
 	startedModels  map[string]time.Time
@@ -60,7 +61,7 @@ func NewManager(cfg config.Config, journals ...ProcessJournal) *Manager {
 		states[id] = Stopped
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &Manager{registry: models.NewRegistry(cfg.Models), config: cfg.Runtime, state: Stopped, modelStates: states, startedModels: map[string]time.Time{}, procs: map[string]*process{}, capacity: 1, ctx: ctx, cancel: cancel, processes: map[string]corecontract.ProcessInstance{}}
+	m := &Manager{registry: models.NewRegistry(cfg.Models), config: cfg.Runtime, state: Stopped, modelStates: states, startedModels: map[string]time.Time{}, procs: map[string]*process{}, terminalOutput: map[string]*process{}, capacity: 1, ctx: ctx, cancel: cancel, processes: map[string]corecontract.ProcessInstance{}}
 	if len(journals) > 0 && journals[0] != nil {
 		m.journal = journals[0]
 		m.ownerID = journals[0].OwnerInstanceID()
@@ -178,6 +179,7 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 		return idErr
 	}
 	m.finishedProc, m.finishedModel = nil, ""
+	delete(m.terminalOutput, id)
 	now := time.Now().UTC()
 	instance := corecontract.ProcessInstance{SchemaVersion: corecontract.ContractVersion, ProcessInstanceID: instanceID, OwnerInstanceID: m.ownerID, LARMInstanceID: m.ownerID, ModelID: id, Executable: m.config.Binary, ConfigFingerprint: configFingerprint(m.config.Binary, backend.Args(model)), State: corecontract.ProcessPreparing, ProcessIdentityStatus: "UNVERIFIED", OwnershipStatus: "OWNED_VERIFIED", TerminationStatus: "NOT_REQUESTED", DescendantStatus: "NOT_OBSERVED", RecoveryState: corecontract.RecoveryNormal, UpdatedAt: now}
 	if err := m.persistProcessLocked(instance); err != nil {
@@ -192,10 +194,13 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 	m.mu.Unlock()
 
 	spawnedAt := time.Now().UTC()
-	p, err := startProcess(m.config.Binary, backend.Args(model), instanceID)
+	p, err := startProcess(m.config.Binary, backend.Args(model), instanceID, id)
 	if err != nil {
 		var startErr *processStartError
 		if errors.As(err, &startErr) && startErr.kind == processStartIdentityError {
+			m.mu.Lock()
+			m.retainTerminalOutputLocked(id, startErr.process)
+			m.mu.Unlock()
 			m.markIdentityUnknown(id, instance, err)
 			return fmt.Errorf("%w: process identity unavailable: %v", ErrUnavailable, err)
 		}
@@ -352,6 +357,7 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 	m.processes[instance.ProcessInstanceID] = instance
 	if _, err := p.identityVerified(); err != nil {
 		if reconcileErr := p.terminationObserved(m.config.ShutdownDuration()); reconcileErr == nil {
+			m.retainTerminalOutputLocked(id, p)
 			instance.State, instance.TerminationStatus, instance.UpdatedAt = corecontract.ProcessTerminatedVerified, "TERMINATED_VERIFIED", time.Now().UTC()
 			applyWaitResult(&instance, p)
 			instance.DescendantStatus = "VERIFIED_OBSERVED_SCOPE"
@@ -446,6 +452,7 @@ func (m *Manager) Stop(ctx context.Context, id string) error {
 		return result
 	}
 	m.processes[final.ProcessInstanceID] = final
+	m.retainTerminalOutputLocked(id, p)
 	if m.procs[id] == p {
 		delete(m.procs, id)
 		delete(m.startedModels, id)
@@ -524,18 +531,19 @@ func (m *Manager) terminate(p *process, timeout time.Duration) error {
 func (m *Manager) watch(p *process, id, instanceID string) {
 	<-p.done
 	if p.waitResult().errorClass == "wait_error" {
-		m.markProcessLost(id, instanceID, "cmd.Wait returned an ambiguous result")
+		m.markProcessLost(id, instanceID, p, "cmd.Wait returned an ambiguous result")
 		return
 	}
 	if _, err := p.waitGroupGone(m.config.ShutdownDuration()); err != nil {
-		m.markProcessLost(id, instanceID, "cannot enumerate associated processes after leader exit")
+		m.markProcessLost(id, instanceID, p, "cannot enumerate associated processes after leader exit")
 		return
 	}
 	if members, err := p.observe(); err != nil || len(members) != 0 {
-		m.markProcessLost(id, instanceID, "leader exited while associated processes remained")
+		m.markProcessLost(id, instanceID, p, "leader exited while associated processes remained")
 		return
 	}
 	m.mu.Lock()
+	m.retainTerminalOutputLocked(id, p)
 	if m.procs[id] == p && m.modelStates[id] == Ready {
 		instance, ok := m.modelProcessLocked(id)
 		if !ok {
@@ -561,9 +569,10 @@ func (m *Manager) watch(p *process, id, instanceID string) {
 	m.mu.Unlock()
 }
 
-func (m *Manager) markProcessLost(id, instanceID, reason string) {
+func (m *Manager) markProcessLost(id, instanceID string, p *process, reason string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.retainTerminalOutputLocked(id, p)
 	instance, ok := m.processes[instanceID]
 	if !ok {
 		return
@@ -590,6 +599,7 @@ func (m *Manager) markProcessLost(id, instanceID, reason string) {
 func (m *Manager) markStartFailure(id string, instance corecontract.ProcessInstance, p *process, category corecontract.StartupDiagnosticCategory, cancellationReason string, reason error, signalRequested bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.retainTerminalOutputLocked(id, p)
 	if current, ok := m.processes[instance.ProcessInstanceID]; ok {
 		current.State, current.TerminationStatus, current.UpdatedAt = corecontract.ProcessFailed, "START_FAILED", time.Now().UTC()
 		current.StartupDiagnostic = category
@@ -621,6 +631,7 @@ func (m *Manager) markStartFailure(id string, instance corecontract.ProcessInsta
 func (m *Manager) markStartupCleanupFailure(id string, instance corecontract.ProcessInstance, p *process, category corecontract.StartupDiagnosticCategory, cancellationReason string, reason, cleanupErr error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.retainTerminalOutputLocked(id, p)
 	if current, ok := m.processes[instance.ProcessInstanceID]; ok {
 		current.State = corecontract.ProcessRecoveryRequired
 		current.TerminationStatus = "UNKNOWN"
@@ -666,6 +677,7 @@ func (m *Manager) failAfterSpawn(id string, p *process, instance corecontract.Pr
 	if p != nil {
 		if terminateErr := m.terminate(p, m.config.ShutdownDuration()); terminateErr != nil {
 			m.mu.Lock()
+			m.retainTerminalOutputLocked(id, p)
 			m.recovery, m.recoveryReason = true, "spawned process could not be safely terminated after persistence failure"
 			m.state, m.active = RecoveryRequired, ""
 			m.mu.Unlock()
@@ -681,6 +693,12 @@ func (m *Manager) failAfterSpawn(id string, p *process, instance corecontract.Pr
 	m.state = RecoveryRequired
 	m.active = ""
 	m.mu.Unlock()
+}
+
+func (m *Manager) retainTerminalOutputLocked(modelID string, p *process) {
+	if p != nil {
+		m.terminalOutput[modelID] = p
+	}
 }
 
 func (m *Manager) publishProcess(instance corecontract.ProcessInstance) error {
@@ -790,6 +808,33 @@ func (m *Manager) ProcessInstance(id string) (corecontract.ProcessInstance, bool
 	defer m.mu.Unlock()
 	instance, ok := m.processes[id]
 	return instance, ok
+}
+
+// CapturedOutput returns independent copies of the two backend streams. The
+// result is available for active processes and the latest terminal process for
+// each model; older cycles are deliberately released.
+func (m *Manager) CapturedOutput(instanceID string) ([]CapturedProcessOutput, bool) {
+	m.mu.Lock()
+	var p *process
+	for _, candidate := range m.procs {
+		if candidate != nil && candidate.instanceID == instanceID {
+			p = candidate
+			break
+		}
+	}
+	if p == nil {
+		for _, candidate := range m.terminalOutput {
+			if candidate != nil && candidate.instanceID == instanceID {
+				p = candidate
+				break
+			}
+		}
+	}
+	m.mu.Unlock()
+	if p == nil || p.output == nil {
+		return nil, false
+	}
+	return p.output.snapshots(p.instanceID, p.modelID, p.pid), true
 }
 
 func (m *Manager) observationProcesses() []memory.ProcessRef {

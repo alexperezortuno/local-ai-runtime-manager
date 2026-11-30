@@ -23,6 +23,14 @@ func TestArgsHostDefaultsToLoopback(t *testing.T) {
 	}
 }
 
+func TestArgsPreservesConfiguredLogFile(t *testing.T) {
+	args := Args(config.ModelConfig{LogFile: "/tmp/backend.log"})
+	index := slices.Index(args, "--log-file")
+	if index < 0 || index+1 >= len(args) || args[index+1] != "/tmp/backend.log" {
+		t.Fatalf("log file args = %v", args)
+	}
+}
+
 func TestArgsUsesConfiguredLoopbackHostAndPort(t *testing.T) {
 	args := Args(config.ModelConfig{Host: "127.0.0.1", Port: 8060})
 	hostIndex := slices.Index(args, "--host")
