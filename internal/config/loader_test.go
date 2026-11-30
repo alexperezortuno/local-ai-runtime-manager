@@ -56,6 +56,73 @@ func TestLoadAcceptsTypedReasoningForValidationReproduction(t *testing.T) {
 	}
 }
 
+func TestValidateReasoningValuesAndExtraArgsConflicts(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "llama-server")
+	model := filepath.Join(dir, "model.gguf")
+	_ = os.WriteFile(binary, []byte("binary"), 0755)
+	_ = os.WriteFile(model, []byte("model"), 0600)
+
+	for _, test := range []struct {
+		name  string
+		extra string
+		want  string
+	}{
+		{name: "invalid activation", extra: "    reasoning: maybe\n", want: "models.test.reasoning"},
+		{name: "invalid format", extra: "    reasoning_format: xml\n", want: "models.test.reasoning_format"},
+		{name: "invalid effort", extra: "    reasoning_effort: extreme\n", want: "models.test.reasoning_effort"},
+		{name: "typed activation conflict", extra: "    reasoning: on\n    extra_args: [\"--reasoning=off\"]\n", want: "models.test.reasoning"},
+		{name: "typed format conflict", extra: "    reasoning_format: deepseek\n    extra_args: [\"--reasoning-format\", \"none\"]\n", want: "models.test.reasoning_format"},
+		{name: "typed effort conflict", extra: "    reasoning_effort: medium\n    extra_args: [\"--reasoning-effort=high\"]\n", want: "models.test.reasoning_effort"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			content := strings.Replace(validYAML(model), "    top_p: 0.9\n", test.extra+"    top_p: 0.9\n", 1)
+			content = strings.Replace(content, "binary: /test/llama-server", "binary: "+binary, 1)
+			path := filepath.Join(dir, test.name+".yaml")
+			if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(path); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestLoadAcceptsReasoningExtraArgsWithoutTypedFields(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "llama-server")
+	model := filepath.Join(dir, "model.gguf")
+	_ = os.WriteFile(binary, []byte("binary"), 0755)
+	_ = os.WriteFile(model, []byte("model"), 0600)
+	content := strings.Replace(validYAML(model), "    top_p: 0.9\n", `    extra_args:
+      - "--reasoning"
+      - "on"
+      - "--reasoning-effort=medium"
+    top_p: 0.9
+`, 1)
+	content = strings.Replace(content, "binary: /test/llama-server", "binary: "+binary, 1)
+	path := filepath.Join(dir, "reasoning-extra.yaml")
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLegacyReasoningValuesAreAcceptedWithWarnings(t *testing.T) {
+	for _, value := range []string{"none", "deepseek", "deepseek-legacy"} {
+		model := ModelConfig{Reasoning: value}
+		if !model.UsesLegacyReasoningFormat() || len(model.ReasoningWarnings()) != 1 {
+			t.Fatalf("legacy value %q warnings = %v", value, model.ReasoningWarnings())
+		}
+	}
+	if warnings := (ModelConfig{Reasoning: "off"}).ReasoningWarnings(); len(warnings) != 1 {
+		t.Fatalf("off warnings = %v", warnings)
+	}
+}
+
 func TestLoadOptionalSamplingParameters(t *testing.T) {
 	dir := t.TempDir()
 	binary := filepath.Join(dir, "llama-server")

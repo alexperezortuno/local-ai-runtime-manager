@@ -31,12 +31,56 @@ func TestArgsPreservesConfiguredLogFile(t *testing.T) {
 	}
 }
 
-func TestArgsUsesTypedReasoningFormat(t *testing.T) {
-	args := Args(config.ModelConfig{Reasoning: "on", ExtraArgs: []string{"--jinja"}})
-	assertSubsequence(t, args, []string{"--reasoning-format", "on", "--jinja"})
-	if slices.Contains(args, "--reasoning") {
-		t.Fatalf("legacy reasoning flag was generated: %v", args)
+func TestArgsReasoningFieldsHaveSeparateResponsibilities(t *testing.T) {
+	args := Args(config.ModelConfig{
+		Reasoning:       "on",
+		ReasoningFormat: "deepseek",
+		ReasoningEffort: "medium",
+		ExtraArgs:       []string{"--jinja"},
+	})
+	assertSubsequence(t, args, []string{
+		"--reasoning", "on",
+		"--reasoning-format", "deepseek",
+		"--reasoning-effort", "medium",
+		"--jinja",
+	})
+	if slices.Contains(args, "on") && slices.Contains(args, "--reasoning-format") {
+		formatIndex := slices.Index(args, "--reasoning-format")
+		if formatIndex+1 < len(args) && args[formatIndex+1] == "on" {
+			t.Fatalf("activation value was emitted as a format: %v", args)
+		}
 	}
+}
+
+func TestArgsLegacyReasoningFormatAndOmittedFields(t *testing.T) {
+	args := Args(config.ModelConfig{Reasoning: "deepseek"})
+	assertSubsequence(t, args, []string{"--reasoning-format", "deepseek"})
+	for _, flag := range []string{"--reasoning", "--reasoning-effort"} {
+		if slices.Contains(args, flag) {
+			t.Fatalf("omitted field generated %s: %v", flag, args)
+		}
+	}
+}
+
+func TestArgsActivationValuesUseReasoningFlag(t *testing.T) {
+	for _, value := range []string{"on", "off", "auto"} {
+		t.Run(value, func(t *testing.T) {
+			args := Args(config.ModelConfig{Reasoning: value})
+			assertSubsequence(t, args, []string{"--reasoning", value})
+			if slices.Contains(args, "--reasoning-format") {
+				t.Fatalf("activation %q was emitted as a format: %v", value, args)
+			}
+		})
+	}
+}
+
+func TestArgsReasoningExtraArgsRemainSupportedWhenTypedFieldsAreAbsent(t *testing.T) {
+	args := Args(config.ModelConfig{ExtraArgs: []string{
+		"--reasoning", "on",
+		"--reasoning-format=deepseek",
+		"--reasoning-effort", "medium",
+	}})
+	assertSubsequence(t, args, []string{"--reasoning", "on", "--reasoning-format=deepseek", "--reasoning-effort", "medium"})
 }
 
 func TestArgsUsesConfiguredLoopbackHostAndPort(t *testing.T) {
