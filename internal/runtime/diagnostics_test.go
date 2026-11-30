@@ -85,6 +85,132 @@ func TestStartupDiagnosticsBackendExitAndWaitResult(t *testing.T) {
 	}
 }
 
+func TestStartupOutputDiagnosticPrefersStderrAndIsCorrelated(t *testing.T) {
+	journal := &recordingProcessJournal{owner: testOwnerID()}
+	m := supervisorTestManager(t, journal, "capture-invalid")
+	if err := m.Start(context.Background(), "model-1"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Start error = %v", err)
+	}
+	instance := waitForStartupOutputDiagnostic(t, m, journalProcess(t, journal).ProcessInstanceID)
+	diagnostic := instance.StartupOutputDiagnostic
+	if diagnostic == nil || diagnostic.ProcessInstanceID != instance.ProcessInstanceID ||
+		diagnostic.Source != corecontract.StartupOutputStderr ||
+		diagnostic.CaptureState != corecontract.StartupOutputComplete ||
+		diagnostic.Message != "Unknown reasoning format: on" || !diagnostic.Definitive {
+		t.Fatalf("stderr diagnostic = %+v", diagnostic)
+	}
+}
+
+func TestStartupOutputDiagnosticUsesStdoutWhenStderrIsEmpty(t *testing.T) {
+	journal := &recordingProcessJournal{owner: testOwnerID()}
+	m := supervisorTestManager(t, journal, "capture-startup-stdout")
+	if err := m.Start(context.Background(), "model-1"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Start error = %v", err)
+	}
+	instance := waitForStartupOutputDiagnostic(t, m, journalProcess(t, journal).ProcessInstanceID)
+	diagnostic := instance.StartupOutputDiagnostic
+	if diagnostic == nil || diagnostic.Source != corecontract.StartupOutputStdout ||
+		diagnostic.Message != "startup failure from stdout" || !diagnostic.Definitive {
+		t.Fatalf("stdout diagnostic = %+v", diagnostic)
+	}
+}
+
+func TestStartupOutputDiagnosticNoOutputAndSpawnFailure(t *testing.T) {
+	journal := &recordingProcessJournal{owner: testOwnerID()}
+	m := supervisorTestManager(t, journal, "capture-no-output")
+	if err := m.Start(context.Background(), "model-1"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Start error = %v", err)
+	}
+	instance := waitForStartupOutputDiagnostic(t, m, journalProcess(t, journal).ProcessInstanceID)
+	if diagnostic := instance.StartupOutputDiagnostic; diagnostic == nil ||
+		diagnostic.Source != corecontract.StartupOutputNone ||
+		diagnostic.CaptureState != corecontract.StartupOutputEmpty ||
+		diagnostic.Definitive {
+		t.Fatalf("no-output diagnostic = %+v", instance.StartupOutputDiagnostic)
+	}
+
+	journal = &recordingProcessJournal{owner: testOwnerID()}
+	m = supervisorTestManager(t, journal, "normal")
+	m.config.Binary = filepath.Join(t.TempDir(), "missing llama-server")
+	if err := m.Start(context.Background(), "model-1"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("spawn Start error = %v", err)
+	}
+	instance = journalProcess(t, journal)
+	if diagnostic := instance.StartupOutputDiagnostic; diagnostic == nil ||
+		diagnostic.ProcessInstanceID != instance.ProcessInstanceID ||
+		diagnostic.CaptureState != corecontract.StartupOutputUnavailable ||
+		diagnostic.Source != corecontract.StartupOutputNone || instance.PID != 0 {
+		t.Fatalf("spawn diagnostic = %+v, instance = %+v", diagnostic, instance)
+	}
+}
+
+func TestStartupOutputDiagnosticTruncationAndSanitization(t *testing.T) {
+	journal := &recordingProcessJournal{owner: testOwnerID()}
+	m := supervisorTestManager(t, journal, "capture-volume")
+	if err := m.Start(context.Background(), "model-1"); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Start error = %v", err)
+	}
+	instance := waitForStartupOutputDiagnostic(t, m, journalProcess(t, journal).ProcessInstanceID)
+	diagnostic := instance.StartupOutputDiagnostic
+	if diagnostic == nil || !diagnostic.Truncated || diagnostic.Definitive ||
+		len(diagnostic.Message) > startupDiagnosticMessageLimit {
+		t.Fatalf("truncated diagnostic = %+v", diagnostic)
+	}
+
+	sanitized := sanitizeStartupOutput([]byte("\x1b[31mAuthorization: Bearer super-secret\x1b[0m\r\nprompt=hidden"))
+	if strings.Contains(sanitized, "super-secret") || strings.Contains(sanitized, "hidden") ||
+		strings.ContainsAny(sanitized, "\x1b\r\n") {
+		t.Fatalf("unsafe diagnostic message = %q", sanitized)
+	}
+}
+
+func TestStartupOutputDiagnosticIsolationAndSuccessfulStart(t *testing.T) {
+	m := testManager(t, "capture-invalid", 1, time.Second, 200*time.Millisecond)
+	if err := m.Start(context.Background(), "model-1"); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+	first := m.ProcessInstances()[0]
+	first = waitForStartupOutputDiagnostic(t, m, first.ProcessInstanceID)
+	if first.StartupOutputDiagnostic == nil || first.StartupOutputDiagnostic.ProcessInstanceID != first.ProcessInstanceID {
+		t.Fatalf("first diagnostic = %+v", first.StartupOutputDiagnostic)
+	}
+	if err := m.Start(context.Background(), "model-1"); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+	instances := m.ProcessInstances()
+	if len(instances) != 2 {
+		t.Fatalf("process instance history = %+v", instances)
+	}
+	var second corecontract.ProcessInstance
+	for _, candidate := range instances {
+		if candidate.ProcessInstanceID != first.ProcessInstanceID {
+			second = candidate
+			break
+		}
+	}
+	if second.ProcessInstanceID == "" {
+		t.Fatalf("second process instance not isolated from %s: %+v", first.ProcessInstanceID, instances)
+	}
+	second = waitForStartupOutputDiagnostic(t, m, second.ProcessInstanceID)
+	if second.ProcessInstanceID == first.ProcessInstanceID ||
+		second.StartupOutputDiagnostic == nil ||
+		second.StartupOutputDiagnostic.ProcessInstanceID != second.ProcessInstanceID {
+		t.Fatalf("diagnostic isolation: first=%+v second=%+v", first, second)
+	}
+
+	success := testManager(t, "normal", 1, time.Second, 200*time.Millisecond)
+	if err := success.Start(context.Background(), "model-1"); err != nil {
+		t.Fatal(err)
+	}
+	ready := success.ProcessInstances()[0]
+	if ready.StartupOutputDiagnostic != nil {
+		t.Fatalf("successful start has startup diagnostic: %+v", ready.StartupOutputDiagnostic)
+	}
+	if err := success.Stop(context.Background(), "model-1"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestStartupDiagnosticsIdentityFailureDoesNotSignal(t *testing.T) {
 	journal := &recordingProcessJournal{owner: testOwnerID()}
 	m := supervisorTestManager(t, journal, "normal")
@@ -184,6 +310,22 @@ func TestStartupDiagnosticContextClassification(t *testing.T) {
 	if category, _ := startupDiagnosticForContext(requestCtx, context.Background(), timeoutCtx); category != corecontract.StartupDiagnosticUnknown {
 		t.Fatalf("simultaneous cancellation/deadline category = %q", category)
 	}
+}
+
+func waitForStartupOutputDiagnostic(t *testing.T, manager *Manager, instanceID string) corecontract.ProcessInstance {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		instance, ok := manager.ProcessInstance(instanceID)
+		if ok && instance.StartupOutputDiagnostic != nil &&
+			instance.StartupOutputDiagnostic.CaptureState != corecontract.StartupOutputPartial {
+			return instance
+		}
+		time.Sleep(time.Millisecond)
+	}
+	instance, _ := manager.ProcessInstance(instanceID)
+	t.Fatalf("startup output diagnostic did not settle: %+v", instance.StartupOutputDiagnostic)
+	return corecontract.ProcessInstance{}
 }
 
 func journalProcess(t *testing.T, journal *recordingProcessJournal) corecontract.ProcessInstance {

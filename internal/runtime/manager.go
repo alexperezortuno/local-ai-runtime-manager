@@ -605,6 +605,7 @@ func (m *Manager) markStartFailure(id string, instance corecontract.ProcessInsta
 		current.StartupDiagnostic = category
 		current.StartupCancellationReason = cancellationReason
 		current.StartupError = sanitizeStartupError(reason)
+		current.StartupOutputDiagnostic = startupOutputDiagnostic(current.ProcessInstanceID, p)
 		current.SignalRequestedByLARM = signalRequested
 		if p != nil {
 			current.TerminationSignals = p.signalsSent()
@@ -616,6 +617,7 @@ func (m *Manager) markStartFailure(id string, instance corecontract.ProcessInsta
 		}
 		if err := m.persistProcessLocked(current); err == nil {
 			m.processes[current.ProcessInstanceID] = current
+			m.refreshStartupOutputDiagnostic(current.ProcessInstanceID, p)
 		} else {
 			m.recovery, m.recoveryReason = true, "startup failure evidence was not durable"
 		}
@@ -638,6 +640,7 @@ func (m *Manager) markStartupCleanupFailure(id string, instance corecontract.Pro
 		current.StartupDiagnostic = category
 		current.StartupCancellationReason = cancellationReason
 		current.StartupError = sanitizeStartupError(reason)
+		current.StartupOutputDiagnostic = startupOutputDiagnostic(current.ProcessInstanceID, p)
 		if p != nil {
 			current.TerminationSignals = p.signalsSent()
 			current.SignalRequestResult = signalRequestResult(current.TerminationSignals)
@@ -648,6 +651,7 @@ func (m *Manager) markStartupCleanupFailure(id string, instance corecontract.Pro
 		}
 		if err := m.persistProcessLocked(current); err == nil {
 			m.processes[current.ProcessInstanceID] = current
+			m.refreshStartupOutputDiagnostic(current.ProcessInstanceID, p)
 		}
 	}
 	m.recovery, m.recoveryReason = true, "spawned process could not be safely terminated after startup diagnostic: "+sanitizeStartupError(cleanupErr)
@@ -699,6 +703,26 @@ func (m *Manager) retainTerminalOutputLocked(modelID string, p *process) {
 	if p != nil {
 		m.terminalOutput[modelID] = p
 	}
+}
+
+func (m *Manager) refreshStartupOutputDiagnostic(instanceID string, p *process) {
+	if p == nil || p.output == nil {
+		return
+	}
+	go func() {
+		<-p.output.drainDone
+		diagnostic := startupOutputDiagnostic(instanceID, p)
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		current, ok := m.processes[instanceID]
+		if !ok || current.ProcessInstanceID != instanceID || diagnostic.ProcessInstanceID != instanceID {
+			return
+		}
+		current.StartupOutputDiagnostic = diagnostic
+		if err := m.persistProcessLocked(current); err == nil {
+			m.processes[instanceID] = current
+		}
+	}()
 }
 
 func (m *Manager) publishProcess(instance corecontract.ProcessInstance) error {

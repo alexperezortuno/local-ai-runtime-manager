@@ -8,6 +8,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"local-ai-runtime/internal/corecontract"
 )
 
 func outputFixture(t *testing.T, mode, instanceID, modelID string, args ...string) *process {
@@ -270,6 +272,25 @@ func TestLeaderResultPublishesBeforeCaptureDrainCompletes(t *testing.T) {
 	if p.output.drainStatus() != captureDrainComplete {
 		t.Fatalf("drain status = %q, want complete after group disappearance", p.output.drainStatus())
 	}
+}
+
+func TestStartupOutputDiagnosticMarksPartialAndExpiredCapture(t *testing.T) {
+	p := outputFixture(t, "capture-inherited-descriptor-late-output", "instance-startup-state", "model-startup-state")
+	waitForObservedDescendant(t, p)
+	<-p.done
+	<-p.output.drainStarted
+	partial := startupOutputDiagnostic(p.instanceID, p)
+	if partial.CaptureState != corecontract.StartupOutputPartial || partial.Definitive ||
+		partial.Source != corecontract.StartupOutputStdout {
+		t.Fatalf("partial startup diagnostic = %+v", partial)
+	}
+	<-p.output.drainDone
+	expired := startupOutputDiagnostic(p.instanceID, p)
+	if expired.CaptureState != corecontract.StartupOutputExpired || expired.Definitive ||
+		expired.Source != corecontract.StartupOutputStdout {
+		t.Fatalf("expired startup diagnostic = %+v", expired)
+	}
+	killTestProcessGroup(t, p)
 }
 
 func TestWaitResultWithInheritedDescriptorsPreservesNonzeroExit(t *testing.T) {

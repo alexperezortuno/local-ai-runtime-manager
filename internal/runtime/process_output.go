@@ -166,8 +166,20 @@ func (c *processOutputCapture) finish(timeout time.Duration) {
 
 func (c *processOutputCapture) drainStatus() captureDrainStatus {
 	c.statusMu.RLock()
-	defer c.statusMu.RUnlock()
-	return c.status
+	status := c.status
+	c.statusMu.RUnlock()
+	if status != "" {
+		return status
+	}
+	select {
+	case <-c.drainDone:
+		c.statusMu.RLock()
+		status = c.status
+		c.statusMu.RUnlock()
+		return status
+	default:
+		return captureDrainStatus("partial")
+	}
 }
 
 func (c *processOutputCapture) snapshots(instanceID, modelID string, pid int) []CapturedProcessOutput {
