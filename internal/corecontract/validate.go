@@ -183,6 +183,14 @@ func ValidateProcessInstance(p ProcessInstance) error {
 			return invalid(ErrCodeInvariantViolation, "process_instance", "startup_output_diagnostic.source", "empty source cannot have a message")
 		}
 	}
+	if classification := p.BackendErrorClassification; classification != nil {
+		if classification.ProcessInstanceID != p.ProcessInstanceID {
+			return invalid(ErrCodeEvidenceMismatch, "process_instance", "backend_error_classification", "classification must target this process instance")
+		}
+		if !validBackendErrorClassification(*classification) {
+			return invalid(ErrCodeInvalidState, "process_instance", "backend_error_classification", "unknown backend error classification value")
+		}
+	}
 	if err := validateIDList(p.InferenceIDs, "process_instance", "inference_ids"); err != nil {
 		return err
 	}
@@ -235,6 +243,81 @@ func validStartupOutputSource(source StartupOutputSource) bool {
 func validStartupOutputCaptureState(state StartupOutputCaptureState) bool {
 	switch state {
 	case StartupOutputComplete, StartupOutputPartial, StartupOutputExpired, StartupOutputEmpty, StartupOutputUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+func validBackendErrorClassification(classification BackendErrorClassification) bool {
+	if classification.ProcessInstanceID == "" || classification.Code == "" ||
+		classification.Message == "" || classification.Recommendation == "" {
+		return false
+	}
+	if !validBackendErrorCategory(classification.Category) ||
+		!validBackendErrorConfidence(classification.Confidence) ||
+		!validBackendErrorSource(classification.Source) ||
+		!validBackendErrorCode(classification.Code) {
+		return false
+	}
+	if len(classification.Message) > 512 || len(classification.Recommendation) > 1024 ||
+		strings.ContainsAny(classification.Message, "\x00\r\n\t") ||
+		strings.ContainsAny(classification.Recommendation, "\x00\r\n\t") {
+		return false
+	}
+	switch classification.Code {
+	case BackendErrorCodeUnsupportedArgument, BackendErrorCodeInvalidArgumentValue,
+		BackendErrorCodeModelFileNotFound, BackendErrorCodeBackendBinaryNotFound,
+		BackendErrorCodeUnsupportedModelArchitecture, BackendErrorCodeInvalidModelFormat,
+		BackendErrorCodePermissionDenied:
+		return classification.Category == BackendErrorPermanent && classification.Retryable != nil && !*classification.Retryable
+	case BackendErrorCodeAddressInUse, BackendErrorCodeStartupTimeout:
+		return classification.Category == BackendErrorTransient && classification.Retryable != nil && *classification.Retryable
+	case BackendErrorCodeMemoryExhausted, BackendErrorCodeGPUMemoryExhausted:
+		return classification.Category == BackendErrorResource && classification.Retryable == nil
+	case BackendErrorCodeUnknownBackendError:
+		return classification.Category == BackendErrorUnknown && classification.Retryable == nil
+	default:
+		return false
+	}
+}
+
+func validBackendErrorCategory(category BackendErrorCategory) bool {
+	switch category {
+	case BackendErrorPermanent, BackendErrorTransient, BackendErrorResource, BackendErrorUnknown:
+		return true
+	default:
+		return false
+	}
+}
+
+func validBackendErrorConfidence(confidence BackendErrorConfidence) bool {
+	switch confidence {
+	case BackendErrorConfidenceHigh, BackendErrorConfidenceMedium, BackendErrorConfidenceLow:
+		return true
+	default:
+		return false
+	}
+}
+
+func validBackendErrorSource(source BackendErrorSource) bool {
+	switch source {
+	case BackendErrorSourceStructured, BackendErrorSourceStartupDiagnostic,
+		BackendErrorSourceStartupOutputDiagnostic, BackendErrorSourceMixed:
+		return true
+	default:
+		return false
+	}
+}
+
+func validBackendErrorCode(code string) bool {
+	switch code {
+	case BackendErrorCodeUnsupportedArgument, BackendErrorCodeInvalidArgumentValue,
+		BackendErrorCodeModelFileNotFound, BackendErrorCodeBackendBinaryNotFound,
+		BackendErrorCodeUnsupportedModelArchitecture, BackendErrorCodeInvalidModelFormat,
+		BackendErrorCodePermissionDenied, BackendErrorCodeAddressInUse,
+		BackendErrorCodeStartupTimeout, BackendErrorCodeMemoryExhausted,
+		BackendErrorCodeGPUMemoryExhausted, BackendErrorCodeUnknownBackendError:
 		return true
 	default:
 		return false
