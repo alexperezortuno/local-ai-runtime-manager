@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"syscall"
 	"testing"
 	"time"
@@ -35,6 +34,7 @@ func outputFixture(t *testing.T, mode, instanceID, modelID string, args ...strin
 func outputStream(t *testing.T, p *process, stream OutputStream) CapturedProcessOutput {
 	t.Helper()
 	<-p.done
+	<-p.output.drainDone
 	for _, output := range p.output.snapshots(p.instanceID, p.modelID, p.pid) {
 		if output.Stream == stream {
 			return output
@@ -66,6 +66,7 @@ func TestOutputCaptureStderr(t *testing.T) {
 func TestOutputCaptureSeparatesStreams(t *testing.T) {
 	p := outputFixture(t, "capture-both", "instance-both", "model-both", "--fixture-message", "known")
 	<-p.done
+	<-p.output.drainDone
 	outputs := p.output.snapshots(p.instanceID, p.modelID, p.pid)
 	if len(outputs) != 2 || string(outputs[0].Data) != "known stdout\n" || string(outputs[1].Data) != "known stderr\n" {
 		t.Fatalf("separated output = %+v", outputs)
@@ -76,6 +77,7 @@ func TestOutputCaptureAndLogFileAreIndependent(t *testing.T) {
 	logPath := t.TempDir() + "/backend.log"
 	p := outputFixture(t, "capture-log-file", "instance-log", "model-log", "--fixture-message", "known", "--fixture-log", logPath)
 	<-p.done
+	<-p.output.drainDone
 	outputs := p.output.snapshots(p.instanceID, p.modelID, p.pid)
 	if string(outputs[0].Data) != "known stdout\n" || string(outputs[1].Data) != "known stderr\n" {
 		t.Fatalf("captured streams = %+v", outputs)
@@ -97,6 +99,8 @@ func TestOutputCaptureIsolatesInstances(t *testing.T) {
 	second := outputFixture(t, "capture-both", "instance-two", "model-two", "--fixture-message", "two")
 	<-first.done
 	<-second.done
+	<-first.output.drainDone
+	<-second.output.drainDone
 	firstOutput := first.output.snapshots(first.instanceID, first.modelID, first.pid)
 	secondOutput := second.output.snapshots(second.instanceID, second.modelID, second.pid)
 	if !bytes.Contains(firstOutput[0].Data, []byte("one")) || bytes.Contains(firstOutput[0].Data, []byte("two")) {
@@ -168,6 +172,7 @@ func TestOutputCaptureConcurrentSnapshotsAreConsistent(t *testing.T) {
 func TestOutputCaptureNoOutput(t *testing.T) {
 	p := outputFixture(t, "capture-no-output", "instance-empty", "model-empty")
 	<-p.done
+	<-p.output.drainDone
 	for _, output := range p.output.snapshots(p.instanceID, p.modelID, p.pid) {
 		if len(output.Data) != 0 || output.Truncated {
 			t.Fatalf("empty process output = %+v", output)
@@ -213,20 +218,28 @@ func TestOutputCaptureDoesNotExtendWaitForInheritedDescriptors(t *testing.T) {
 	}
 }
 
-func TestWaitDelaySeparatesProcessExitFromCaptureDrain(t *testing.T) {
+func TestLeaderWaitIsIndependentOfCaptureDrain(t *testing.T) {
 	p := outputFixture(t, "capture-inherited-descriptor-late-output", "instance-wait-delay", "model-wait-delay")
 	waitForObservedDescendant(t, p)
 	<-p.done
 	result := p.waitResult()
-	if !errors.Is(result.err, exec.ErrWaitDelay) {
-		t.Fatalf("Wait result error = %v, want ErrWaitDelay", result.err)
+	if result.err != nil {
+		t.Fatalf("Wait result error = %v, want leader result without drain error", result.err)
 	}
 	if result.errorClass != "exited_zero" || result.exitCode == nil || *result.exitCode != 0 {
 		t.Fatalf("process result = %+v", result)
 	}
+	select {
+	case <-p.output.drainDone:
+		t.Fatal("capture drain completed before its bounded deadline")
+	default:
+	}
 	output := outputStream(t, p, OutputStdout)
 	if string(output.Data) != "leader output\n" || output.Truncated {
 		t.Fatalf("late output capture = %+v", output)
+	}
+	if p.output.drainStatus() != captureDrainExpired {
+		t.Fatalf("drain status = %q, want expired", p.output.drainStatus())
 	}
 	if err := p.terminationObserved(50 * time.Millisecond); err == nil {
 		t.Fatal("termination was accepted while the inherited-descriptor descendant remained")
@@ -234,6 +247,28 @@ func TestWaitDelaySeparatesProcessExitFromCaptureDrain(t *testing.T) {
 	killTestProcessGroup(t, p)
 	if err := p.terminationObserved(time.Second); err != nil {
 		t.Fatalf("termination after group disappearance = %v", err)
+	}
+}
+
+func TestLeaderResultPublishesBeforeCaptureDrainCompletes(t *testing.T) {
+	p := outputFixture(t, "capture-inherited-descriptor-late-output", "instance-independent", "model-independent")
+	waitForObservedDescendant(t, p)
+	<-p.output.drainStarted
+	select {
+	case <-p.done:
+	default:
+		t.Fatal("capture drain started before leader Wait result was published")
+	}
+	select {
+	case <-p.output.drainDone:
+		t.Fatal("capture drain completed before the inherited descriptor deadline")
+	default:
+	}
+	killTestProcessGroup(t, p)
+	<-p.done
+	<-p.output.drainDone
+	if p.output.drainStatus() != captureDrainComplete {
+		t.Fatalf("drain status = %q, want complete after group disappearance", p.output.drainStatus())
 	}
 }
 
@@ -245,8 +280,8 @@ func TestWaitResultWithInheritedDescriptorsPreservesNonzeroExit(t *testing.T) {
 	if result.errorClass != "nonzero_exit" || result.exitCode == nil || *result.exitCode != 7 {
 		t.Fatalf("process result = %+v", result)
 	}
-	if errors.Is(result.err, exec.ErrWaitDelay) {
-		t.Fatalf("nonzero process result was replaced by ErrWaitDelay: %v", result.err)
+	if result.err == nil {
+		t.Fatalf("nonzero process result lost its process error")
 	}
 	if err := p.terminationObserved(50 * time.Millisecond); err == nil {
 		t.Fatal("nonzero leader exit was treated as group termination")
@@ -262,8 +297,8 @@ func TestWaitResultWithInheritedDescriptorsPreservesSignalExit(t *testing.T) {
 	if result.errorClass != "signaled_exit" || result.signal != "SIGTERM" || result.exitCode != nil {
 		t.Fatalf("process result = %+v", result)
 	}
-	if errors.Is(result.err, exec.ErrWaitDelay) {
-		t.Fatalf("signaled process result was replaced by ErrWaitDelay: %v", result.err)
+	if result.err == nil {
+		t.Fatal("signaled process result lost its process error")
 	}
 	if err := p.terminationObserved(50 * time.Millisecond); err == nil {
 		t.Fatal("signaled leader exit was treated as group termination")

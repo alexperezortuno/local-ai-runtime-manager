@@ -811,6 +811,7 @@ func (m *Manager) ProcessInstance(id string) (corecontract.ProcessInstance, bool
 }
 
 // CapturedOutput returns independent copies of the two backend streams. The
+// snapshot may be partial while the bounded post-exit drain is running. The
 // result is available for active processes and the latest terminal process for
 // each model; older cycles are deliberately released.
 func (m *Manager) CapturedOutput(instanceID string) ([]CapturedProcessOutput, bool) {
