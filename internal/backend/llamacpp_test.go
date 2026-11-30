@@ -31,6 +31,14 @@ func TestArgsPreservesConfiguredLogFile(t *testing.T) {
 	}
 }
 
+func TestArgsUsesTypedReasoningFormat(t *testing.T) {
+	args := Args(config.ModelConfig{Reasoning: "on", ExtraArgs: []string{"--jinja"}})
+	assertSubsequence(t, args, []string{"--reasoning-format", "on", "--jinja"})
+	if slices.Contains(args, "--reasoning") {
+		t.Fatalf("legacy reasoning flag was generated: %v", args)
+	}
+}
+
 func TestArgsUsesConfiguredLoopbackHostAndPort(t *testing.T) {
 	args := Args(config.ModelConfig{Host: "127.0.0.1", Port: 8060})
 	hostIndex := slices.Index(args, "--host")
