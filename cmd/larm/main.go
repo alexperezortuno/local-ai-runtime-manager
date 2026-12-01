@@ -25,6 +25,7 @@ import (
 	"local-ai-runtime/internal/config"
 	"local-ai-runtime/internal/configcli"
 	"local-ai-runtime/internal/inference"
+	"local-ai-runtime/internal/maintenance"
 	runtime "local-ai-runtime/internal/runtime"
 	"local-ai-runtime/internal/scheduler"
 )
@@ -35,6 +36,9 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "admin" {
 		os.Exit(admincli.Run(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "maintenance" {
+		os.Exit(maintenance.Run(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	if index := readOnlyCommandIndex(os.Args[1:]); index >= 0 {
 		original := os.Args[1:]
