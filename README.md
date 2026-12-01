@@ -79,6 +79,15 @@ continúa siendo un array de textos para compatibilidad con FIX-004. Las rutas
 usan `models["id"]...` para que los puntos del identificador sean inequívocos.
 Los mensajes no incluyen valores de variables expandidas ni credenciales.
 
+Los fallos de arranque del backend conservan, de forma aditiva, una
+`backend_error_classification` opcional dentro de cada `ProcessInstance`. El
+campo se expone en los endpoints existentes de procesos y contiene una
+categoría/código deterministas, confianza, origen y una recomendación fija.
+`retryable` es solo informativo: no activa reintentos ni modifica Scheduler o
+Recovery; puede ser `true`, `false` o `null` cuando dependa de condiciones
+externas. Los mensajes usan el diagnóstico de arranque sanitizado y no
+persisten stdout/stderr completos.
+
 Los campos de reasoning son opcionales e independientes:
 
 | YAML | Argumento |

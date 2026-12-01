@@ -606,6 +606,16 @@ func (m *Manager) markStartFailure(id string, instance corecontract.ProcessInsta
 		current.StartupCancellationReason = cancellationReason
 		current.StartupError = sanitizeStartupError(reason)
 		current.StartupOutputDiagnostic = startupOutputDiagnostic(current.ProcessInstanceID, p)
+		current.BackendErrorClassification = classifyBackendError(backendErrorClassificationInput{
+			ProcessInstanceID:         current.ProcessInstanceID,
+			StartupDiagnostic:         current.StartupDiagnostic,
+			StartupCancellationReason: current.StartupCancellationReason,
+			StartupError:              current.StartupError,
+			SpawnError:                reason,
+			WaitError:                 current.WaitError,
+			ExitCode:                  current.ExitCode,
+			OutputDiagnostic:          current.StartupOutputDiagnostic,
+		})
 		current.SignalRequestedByLARM = signalRequested
 		if p != nil {
 			current.TerminationSignals = p.signalsSent()
@@ -641,6 +651,16 @@ func (m *Manager) markStartupCleanupFailure(id string, instance corecontract.Pro
 		current.StartupCancellationReason = cancellationReason
 		current.StartupError = sanitizeStartupError(reason)
 		current.StartupOutputDiagnostic = startupOutputDiagnostic(current.ProcessInstanceID, p)
+		current.BackendErrorClassification = classifyBackendError(backendErrorClassificationInput{
+			ProcessInstanceID:         current.ProcessInstanceID,
+			StartupDiagnostic:         current.StartupDiagnostic,
+			StartupCancellationReason: current.StartupCancellationReason,
+			StartupError:              current.StartupError,
+			SpawnError:                reason,
+			WaitError:                 current.WaitError,
+			ExitCode:                  current.ExitCode,
+			OutputDiagnostic:          current.StartupOutputDiagnostic,
+		})
 		if p != nil {
 			current.TerminationSignals = p.signalsSent()
 			current.SignalRequestResult = signalRequestResult(current.TerminationSignals)
@@ -667,6 +687,12 @@ func (m *Manager) markIdentityUnknown(id string, instance corecontract.ProcessIn
 		current.State, current.ProcessIdentityStatus, current.OwnershipStatus, current.TerminationStatus = corecontract.ProcessIdentityUnknown, "UNVERIFIED", "UNVERIFIED", "UNKNOWN"
 		current.StartupDiagnostic = corecontract.StartupDiagnosticIdentityUnverified
 		current.StartupError = sanitizeStartupError(reason)
+		current.BackendErrorClassification = classifyBackendError(backendErrorClassificationInput{
+			ProcessInstanceID: current.ProcessInstanceID,
+			StartupDiagnostic: current.StartupDiagnostic,
+			StartupError:      current.StartupError,
+			SpawnError:        reason,
+		})
 		current.UpdatedAt = time.Now().UTC()
 		if err := m.persistProcessLocked(current); err == nil {
 			m.processes[current.ProcessInstanceID] = current
@@ -718,7 +744,19 @@ func (m *Manager) refreshStartupOutputDiagnostic(instanceID string, p *process) 
 		if !ok || current.ProcessInstanceID != instanceID || diagnostic.ProcessInstanceID != instanceID {
 			return
 		}
+		if !preferStartupOutputDiagnostic(diagnostic, current.StartupOutputDiagnostic) {
+			return
+		}
 		current.StartupOutputDiagnostic = diagnostic
+		current.BackendErrorClassification = classifyBackendError(backendErrorClassificationInput{
+			ProcessInstanceID:         current.ProcessInstanceID,
+			StartupDiagnostic:         current.StartupDiagnostic,
+			StartupCancellationReason: current.StartupCancellationReason,
+			StartupError:              current.StartupError,
+			WaitError:                 current.WaitError,
+			ExitCode:                  current.ExitCode,
+			OutputDiagnostic:          diagnostic,
+		})
 		if err := m.persistProcessLocked(current); err == nil {
 			m.processes[instanceID] = current
 		}
