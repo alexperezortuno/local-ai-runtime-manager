@@ -666,7 +666,13 @@ func (m *Manager) recoverSupervisorHistory() {
 		}
 		var att supervisorcontract.PhysicalTerminationAttestation
 		if json.Unmarshal(raw, &att) == nil {
-			_ = m.acceptSupervisorEvidence(instance, att, false)
+			if m.acceptSupervisorEvidence(instance, att, false) == nil {
+				_ = m.ReconcileProcess(context.Background(), corecontract.ProcessReconciliationRequest{
+					OperationKey:      "startup-supervisor-evidence",
+					ProcessInstanceID: instance.ProcessInstanceID,
+					OwnerInstanceID:   m.ownerID,
+				})
+			}
 		}
 	}
 }

@@ -422,7 +422,27 @@ func (s *Supervisor) GetProcess(id supervisorcontract.ProcessInstanceID) (map[st
 	defer s.mu.Unlock()
 	rec, ok := s.processes[id]
 	if !ok {
-		return nil, supervisorstore.ErrNotFound
+		state, err := s.store.State()
+		if err != nil {
+			return nil, err
+		}
+		identity, exists := state.ProcessIdentities[id]
+		if !exists {
+			return nil, supervisorstore.ErrNotFound
+		}
+		evidenceID := ""
+		waitObserved := false
+		for candidateID, evidence := range state.Evidence {
+			if evidence.ProcessInstanceID == id {
+				evidenceID = candidateID
+				waitObserved = evidence.Wait.Observed
+				break
+			}
+		}
+		if evidenceID == "" {
+			return nil, supervisorstore.ErrNotFound
+		}
+		return map[string]any{"process_instance_id": id, "pid": identity.PID, "pgid": identity.PGID, "start_identity": identity.StartIdentity, "wait_observed": waitObserved, "evidence_count": 1, "evidence_id": evidenceID}, nil
 	}
 	state, _ := s.store.State()
 	evidenceID := ""
