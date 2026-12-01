@@ -281,41 +281,96 @@ type StartupOutputDiagnostic struct {
 	Definitive        bool                      `json:"definitive"`
 }
 
+type BackendErrorCategory string
+
+const (
+	BackendErrorPermanent BackendErrorCategory = "permanent"
+	BackendErrorTransient BackendErrorCategory = "transient"
+	BackendErrorResource  BackendErrorCategory = "resource"
+	BackendErrorUnknown   BackendErrorCategory = "unknown"
+)
+
+type BackendErrorConfidence string
+
+const (
+	BackendErrorConfidenceHigh   BackendErrorConfidence = "high"
+	BackendErrorConfidenceMedium BackendErrorConfidence = "medium"
+	BackendErrorConfidenceLow    BackendErrorConfidence = "low"
+)
+
+type BackendErrorSource string
+
+const (
+	BackendErrorSourceStructured              BackendErrorSource = "structured"
+	BackendErrorSourceStartupDiagnostic       BackendErrorSource = "startup_diagnostic"
+	BackendErrorSourceStartupOutputDiagnostic BackendErrorSource = "startup_output_diagnostic"
+	BackendErrorSourceMixed                   BackendErrorSource = "mixed"
+)
+
+const (
+	BackendErrorCodeUnsupportedArgument          = "unsupported_argument"
+	BackendErrorCodeInvalidArgumentValue         = "invalid_argument_value"
+	BackendErrorCodeModelFileNotFound            = "model_file_not_found"
+	BackendErrorCodeBackendBinaryNotFound        = "backend_binary_not_found"
+	BackendErrorCodeUnsupportedModelArchitecture = "unsupported_model_architecture"
+	BackendErrorCodeInvalidModelFormat           = "invalid_model_format"
+	BackendErrorCodePermissionDenied             = "permission_denied"
+	BackendErrorCodeAddressInUse                 = "address_in_use"
+	BackendErrorCodeStartupTimeout               = "startup_timeout"
+	BackendErrorCodeMemoryExhausted              = "memory_exhausted"
+	BackendErrorCodeGPUMemoryExhausted           = "gpu_memory_exhausted"
+	BackendErrorCodeUnknownBackendError          = "unknown_backend_error"
+)
+
+// BackendErrorClassification is bounded, structured startup-failure metadata.
+// It is advisory only: retryable never authorizes a retry.
+type BackendErrorClassification struct {
+	ProcessInstanceID string                 `json:"process_instance_id"`
+	Category          BackendErrorCategory   `json:"category"`
+	Code              string                 `json:"code"`
+	Retryable         *bool                  `json:"retryable"`
+	Confidence        BackendErrorConfidence `json:"confidence"`
+	Source            BackendErrorSource     `json:"source"`
+	Message           string                 `json:"message"`
+	Recommendation    string                 `json:"recommendation"`
+}
+
 type ProcessInstance struct {
-	SchemaVersion             string                    `json:"schema_version"`
-	ProcessInstanceID         string                    `json:"process_instance_id"`
-	OwnerInstanceID           string                    `json:"owner_instance_id"`
-	LARMInstanceID            string                    `json:"larm_instance_id,omitempty"`
-	ModelID                   string                    `json:"model_id"`
-	PID                       int                       `json:"pid,omitempty"`
-	PGID                      int                       `json:"pgid,omitempty"`
-	Executable                string                    `json:"executable,omitempty"`
-	StartIdentity             string                    `json:"start_identity,omitempty"`
-	OSProcessStartIdentity    string                    `json:"os_process_start_identity,omitempty"`
-	StartedAt                 time.Time                 `json:"started_at,omitempty"`
-	TerminatedAt              time.Time                 `json:"terminated_at,omitempty"`
-	ConfigFingerprint         string                    `json:"config_fingerprint,omitempty"`
-	State                     ProcessState              `json:"state"`
-	ProcessIdentityStatus     string                    `json:"process_identity_status,omitempty"`
-	OwnershipStatus           string                    `json:"ownership_status,omitempty"`
-	TerminationStatus         string                    `json:"termination_status,omitempty"`
-	TerminationSignals        []string                  `json:"termination_signals,omitempty"`
-	SignalRequestedByLARM     bool                      `json:"signal_requested_by_larm,omitempty"`
-	SignalRequestResult       string                    `json:"signal_request_result,omitempty"`
-	StartupDiagnostic         StartupDiagnosticCategory `json:"startup_diagnostic,omitempty"`
-	StartupCancellationReason string                    `json:"startup_cancellation_reason,omitempty"`
-	StartupError              string                    `json:"startup_error,omitempty"`
-	StartupOutputDiagnostic   *StartupOutputDiagnostic  `json:"startup_output_diagnostic,omitempty"`
-	WaitError                 string                    `json:"wait_error,omitempty"`
-	ExitCode                  *int                      `json:"exit_code,omitempty"`
-	TerminationSignal         string                    `json:"termination_signal,omitempty"`
-	DescendantStatus          string                    `json:"descendant_status,omitempty"`
-	ReadinessEvidenceID       string                    `json:"readiness_evidence_id,omitempty"`
-	InferenceIDs              []string                  `json:"inference_ids,omitempty"`
-	Evidence                  []TerminalEvidence        `json:"evidence,omitempty"`
-	TerminationEvidenceID     string                    `json:"termination_evidence_id,omitempty"`
-	UpdatedAt                 time.Time                 `json:"updated_at,omitempty"`
-	RecoveryState             RecoveryState             `json:"recovery_state"`
+	SchemaVersion              string                      `json:"schema_version"`
+	ProcessInstanceID          string                      `json:"process_instance_id"`
+	OwnerInstanceID            string                      `json:"owner_instance_id"`
+	LARMInstanceID             string                      `json:"larm_instance_id,omitempty"`
+	ModelID                    string                      `json:"model_id"`
+	PID                        int                         `json:"pid,omitempty"`
+	PGID                       int                         `json:"pgid,omitempty"`
+	Executable                 string                      `json:"executable,omitempty"`
+	StartIdentity              string                      `json:"start_identity,omitempty"`
+	OSProcessStartIdentity     string                      `json:"os_process_start_identity,omitempty"`
+	StartedAt                  time.Time                   `json:"started_at,omitempty"`
+	TerminatedAt               time.Time                   `json:"terminated_at,omitempty"`
+	ConfigFingerprint          string                      `json:"config_fingerprint,omitempty"`
+	State                      ProcessState                `json:"state"`
+	ProcessIdentityStatus      string                      `json:"process_identity_status,omitempty"`
+	OwnershipStatus            string                      `json:"ownership_status,omitempty"`
+	TerminationStatus          string                      `json:"termination_status,omitempty"`
+	TerminationSignals         []string                    `json:"termination_signals,omitempty"`
+	SignalRequestedByLARM      bool                        `json:"signal_requested_by_larm,omitempty"`
+	SignalRequestResult        string                      `json:"signal_request_result,omitempty"`
+	StartupDiagnostic          StartupDiagnosticCategory   `json:"startup_diagnostic,omitempty"`
+	StartupCancellationReason  string                      `json:"startup_cancellation_reason,omitempty"`
+	StartupError               string                      `json:"startup_error,omitempty"`
+	StartupOutputDiagnostic    *StartupOutputDiagnostic    `json:"startup_output_diagnostic,omitempty"`
+	BackendErrorClassification *BackendErrorClassification `json:"backend_error_classification,omitempty"`
+	WaitError                  string                      `json:"wait_error,omitempty"`
+	ExitCode                   *int                        `json:"exit_code,omitempty"`
+	TerminationSignal          string                      `json:"termination_signal,omitempty"`
+	DescendantStatus           string                      `json:"descendant_status,omitempty"`
+	ReadinessEvidenceID        string                      `json:"readiness_evidence_id,omitempty"`
+	InferenceIDs               []string                    `json:"inference_ids,omitempty"`
+	Evidence                   []TerminalEvidence          `json:"evidence,omitempty"`
+	TerminationEvidenceID      string                      `json:"termination_evidence_id,omitempty"`
+	UpdatedAt                  time.Time                   `json:"updated_at,omitempty"`
+	RecoveryState              RecoveryState               `json:"recovery_state"`
 }
 
 type ProcessReconciliationRequest struct {

@@ -29,6 +29,11 @@ func TestStartupDiagnosticsSpawnFailure(t *testing.T) {
 	if instance.StartupError == "" || strings.Contains(instance.StartupError, "missing llama-server") {
 		t.Fatalf("startup error was not sanitized: %q", instance.StartupError)
 	}
+	if instance.BackendErrorClassification == nil ||
+		instance.BackendErrorClassification.Code != corecontract.BackendErrorCodeBackendBinaryNotFound ||
+		instance.BackendErrorClassification.ProcessInstanceID != instance.ProcessInstanceID {
+		t.Fatalf("spawn classification = %+v", instance.BackendErrorClassification)
+	}
 }
 
 func TestStartupDiagnosticsCancellation(t *testing.T) {
@@ -99,6 +104,11 @@ func TestStartupOutputDiagnosticPrefersStderrAndIsCorrelated(t *testing.T) {
 		diagnostic.Message != "Unknown reasoning format: on" || !diagnostic.Definitive {
 		t.Fatalf("stderr diagnostic = %+v", diagnostic)
 	}
+	if instance.BackendErrorClassification == nil ||
+		instance.BackendErrorClassification.Code != corecontract.BackendErrorCodeInvalidArgumentValue ||
+		instance.BackendErrorClassification.Source != corecontract.BackendErrorSourceMixed {
+		t.Fatalf("stderr classification = %+v", instance.BackendErrorClassification)
+	}
 }
 
 func TestStartupOutputDiagnosticUsesStdoutWhenStderrIsEmpty(t *testing.T) {
@@ -142,6 +152,9 @@ func TestStartupOutputDiagnosticNoOutputAndSpawnFailure(t *testing.T) {
 		diagnostic.Source != corecontract.StartupOutputNone || instance.PID != 0 {
 		t.Fatalf("spawn diagnostic = %+v, instance = %+v", diagnostic, instance)
 	}
+	if instance.BackendErrorClassification == nil || instance.BackendErrorClassification.Code != corecontract.BackendErrorCodeBackendBinaryNotFound {
+		t.Fatalf("spawn failure classification = %+v", instance.BackendErrorClassification)
+	}
 }
 
 func TestStartupOutputDiagnosticTruncationAndSanitization(t *testing.T) {
@@ -174,6 +187,9 @@ func TestStartupOutputDiagnosticIsolationAndSuccessfulStart(t *testing.T) {
 	if first.StartupOutputDiagnostic == nil || first.StartupOutputDiagnostic.ProcessInstanceID != first.ProcessInstanceID {
 		t.Fatalf("first diagnostic = %+v", first.StartupOutputDiagnostic)
 	}
+	if first.BackendErrorClassification == nil || first.BackendErrorClassification.ProcessInstanceID != first.ProcessInstanceID {
+		t.Fatalf("first classification = %+v", first.BackendErrorClassification)
+	}
 	if err := m.Start(context.Background(), "model-1"); !errors.Is(err, ErrUnavailable) {
 		t.Fatal(err)
 	}
@@ -197,6 +213,9 @@ func TestStartupOutputDiagnosticIsolationAndSuccessfulStart(t *testing.T) {
 		second.StartupOutputDiagnostic.ProcessInstanceID != second.ProcessInstanceID {
 		t.Fatalf("diagnostic isolation: first=%+v second=%+v", first, second)
 	}
+	if second.BackendErrorClassification == nil || second.BackendErrorClassification.ProcessInstanceID != second.ProcessInstanceID {
+		t.Fatalf("classification isolation: first=%+v second=%+v", first.BackendErrorClassification, second.BackendErrorClassification)
+	}
 
 	success := testManager(t, "normal", 1, time.Second, 200*time.Millisecond)
 	if err := success.Start(context.Background(), "model-1"); err != nil {
@@ -205,6 +224,9 @@ func TestStartupOutputDiagnosticIsolationAndSuccessfulStart(t *testing.T) {
 	ready := success.ProcessInstances()[0]
 	if ready.StartupOutputDiagnostic != nil {
 		t.Fatalf("successful start has startup diagnostic: %+v", ready.StartupOutputDiagnostic)
+	}
+	if ready.BackendErrorClassification != nil {
+		t.Fatalf("successful start has backend error classification: %+v", ready.BackendErrorClassification)
 	}
 	if err := success.Stop(context.Background(), "model-1"); err != nil {
 		t.Fatal(err)

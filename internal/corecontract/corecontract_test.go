@@ -1,6 +1,7 @@
 package corecontract
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -213,6 +214,51 @@ func TestStartupOutputDiagnosticContract(t *testing.T) {
 	if err := ValidateProcessInstance(p); err == nil {
 		t.Fatal("partial diagnostic marked definitive was accepted")
 	}
+}
+
+func TestBackendErrorClassificationContractAndJSON(t *testing.T) {
+	p := ProcessInstance{
+		SchemaVersion: ContractVersion, ProcessInstanceID: testID("040"),
+		OwnerInstanceID: testID("041"), ModelID: "model-a",
+		ConfigFingerprint: "sha256:test", State: ProcessFailed,
+		RecoveryState: RecoveryNormal,
+		BackendErrorClassification: &BackendErrorClassification{
+			ProcessInstanceID: testID("040"),
+			Category:          BackendErrorResource,
+			Code:              BackendErrorCodeGPUMemoryExhausted,
+			Confidence:        BackendErrorConfidenceMedium,
+			Source:            BackendErrorSourceStartupOutputDiagnostic,
+			Message:           "The backend exhausted available GPU memory during startup.",
+			Recommendation:    "Free GPU memory or reduce GPU startup requirements before retrying.",
+		},
+	}
+	if err := ValidateProcessInstance(p); err != nil {
+		t.Fatalf("valid backend error classification: %v", err)
+	}
+	data, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !json.Valid(data) || !containsJSONField(data, "backend_error_classification") || !containsJSONField(data, `"retryable":null`) {
+		t.Fatalf("classification JSON = %s", data)
+	}
+	var decoded ProcessInstance
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.BackendErrorClassification == nil ||
+		decoded.BackendErrorClassification.ProcessInstanceID != p.ProcessInstanceID ||
+		decoded.BackendErrorClassification.Retryable != nil {
+		t.Fatalf("classification JSON round trip = %+v", decoded.BackendErrorClassification)
+	}
+	p.BackendErrorClassification.ProcessInstanceID = testID("042")
+	if err := ValidateProcessInstance(p); err == nil {
+		t.Fatal("classification with another process instance was accepted")
+	}
+}
+
+func containsJSONField(data []byte, field string) bool {
+	return len(data) > 0 && json.Valid(data) && bytes.Contains(data, []byte(field))
 }
 
 func TestLateEventsCannotReactivateTerminalInference(t *testing.T) {
