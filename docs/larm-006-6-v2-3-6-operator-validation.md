@@ -42,13 +42,25 @@ LARM_CONFIG="$LARM_ROOT/runtime.yaml" "$LARM_ROOT/larm"
 ```
 
 Comprobar REAL-01 con un chat completion OpenAI-compatible contra el puerto
-temporal. REAL-02 se valida con shutdown controlado y `GET_PROCESS`/`GET_EVIDENCE`.
+temporal, sin `Idempotency-Key` (ese header sólo aplica a
+`POST /api/v1/leases`). Por ejemplo:
+
+```bash
+curl -sS -X POST "http://127.0.0.1:${LARM_PORT:-8090}/v1/chat/completions" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"MODEL","messages":[{"role":"user","content":"responde OK"}]}'
+```
+
+Confirmar una respuesta real no vacía y guardar el `X-LARM-Request-ID`. REAL-02
+se valida con shutdown controlado y `GET_PROCESS`/`GET_EVIDENCE`.
 Para REAL-03, acreditar primero actividad real (respuesta streaming o endpoint
 de backend observado), ejecutar `kill -KILL <PID-de-larm>`, comprobar que el
 Supervisor y llama-server siguen vivos, reiniciar LARM con el mismo journal,
 terminar el backend mediante Recovery/Runtime y verificar evidencia firmada.
-REAL-04 repite un chat completion después de la reconciliación. REAL-05 requiere
-dos modelos GGUF y dos puertos; queda pendiente si el operador no los entrega.
+REAL-04 repite un chat completion después de la reconciliación y sólo se marca
+PASS si el operador confirma esa inferencia real. REAL-05 requiere dos modelos
+GGUF y dos puertos; queda pendiente si el operador no los entrega. No borrar,
+reinicializar ni editar journals o stores para hacer pasar la prueba.
 
 La prueba controlada equivalente disponible en el checkout es:
 

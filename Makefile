@@ -3,6 +3,7 @@
 build:
 	@mkdir -p bin
 	go build -o bin/larm ./cmd/larm
+	go build -o bin/larm-process-supervisor ./cmd/larm-process-supervisor
 
 test:
 	go test ./...
@@ -20,4 +21,4 @@ run:
 	go run ./cmd/larm -config "$${LARM_CONFIG:-configs/models.yaml}"
 
 clean:
-	rm -f bin/larm
+	rm -f bin/larm bin/larm-process-supervisor

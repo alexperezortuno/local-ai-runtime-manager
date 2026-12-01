@@ -326,11 +326,13 @@ func (s *Service) recoverEmptySchedulerStore() error {
 		return nil
 	}
 	status := s.registry.RecoveryStatus()
-	if s.startupDirty || status.CleanShutdown == false || status.RecoveryRequired || !status.AdmissionAllowed || status.PendingInferenceCount != 0 || status.ProtectedLeaseCount != 0 || status.JournalError != "" {
+	// A dirty marker is historical evidence, not physical ambiguity by itself.
+	// Pending, protected, or unverifiable state still keeps this gate closed.
+	if status.RecoveryRequired || !status.AdmissionAllowed || status.PendingInferenceCount != 0 || status.ProtectedLeaseCount != 0 || status.JournalError != "" {
 		return nil
 	}
 	for _, incident := range s.incidents {
-		if incident.Status != StatusResolved {
+		if incident.Status != StatusResolved && incident.IncidentType != IncidentJournalDirty {
 			return nil
 		}
 	}

@@ -2,6 +2,28 @@
 
 ## Implementación
 
+### FIX-001 — bloqueo falso por marcador dirty
+
+La causa raíz era la condición de `internal/recovery/service.go` que trataba
+`journal.clean_shutdown == false` y el incidente `JOURNAL_DIRTY` como bloqueo
+suficiente, incluso cuando el store Scheduler estaba vacío, no había inferencias
+pendientes o protegidas, no existía error de persistencia y Runtime había
+atestiguado ausencia de procesos y transiciones. En ese caso
+`Scheduler.RequestWithContext` devolvía `scheduler.ErrIdempotencyRecovery` antes
+de intentar iniciar el backend.
+
+FIX-001 conserva el marcador y el incidente como evidencia, pero permite la
+atestación específica de store Scheduler vacío. Cualquier lease, reconciliación,
+inferencia pendiente, proceso, transición, error de journal o admisión bloqueada
+sigue siendo fail-closed. La prueba de regresión es
+`TestOpenRecoversEmptySchedulerStoreWithOnlyDirtyJournalMarker`; fallaba antes
+con `idempotent acquisition cannot be recovered after restart`.
+
+El header `Idempotency-Key` no estaba soportado por el proxy OpenAI: sólo se
+consume en `POST /api/v1/leases`, conforme al contrato documentado. El proxy
+genera o acepta `X-LARM-Request-ID` como correlación de inferencia y usa la ruta
+automática no idempotente del Scheduler.
+
 La configuración nueva es:
 
 ```yaml
