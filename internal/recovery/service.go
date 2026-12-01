@@ -253,6 +253,10 @@ type ProcessReconciler interface {
 	ReconcileProcess(context.Context, ProcessReconciliationRequest) error
 }
 
+type processTerminationRequester interface {
+	RequestProcessTermination(context.Context, string) error
+}
+
 type runtimeRecoveryAuthority interface {
 	SchedulerRecoveryReady() error
 }
@@ -514,6 +518,14 @@ func (s *Service) ExecuteContext(ctx context.Context, auth Authorization) error 
 				return s.failOperation(opKey, "runtime reconciliation authority is unavailable")
 			}
 			for _, processID := range op.ProcessInstanceIDs {
+				if requester, ok := s.processReconciler.(processTerminationRequester); ok {
+					if process, found := findProcess(s.processReconciler, processID); found &&
+						process.State != corecontract.ProcessTerminatedVerified && process.State != corecontract.ProcessFailed {
+						if err := requester.RequestProcessTermination(ctx, processID); err != nil {
+							return s.failOperation(opKey, err.Error())
+						}
+					}
+				}
 				if err := s.processReconciler.ReconcileProcess(ctx, corecontract.ProcessReconciliationRequest{OperationKey: opKey, ProcessInstanceID: processID, OwnerInstanceID: incident.LARMInstanceID}); err != nil {
 					return s.failOperation(opKey, err.Error())
 				}
@@ -568,6 +580,15 @@ func (s *Service) ExecuteContext(ctx context.Context, auth Authorization) error 
 		return err
 	}
 	return nil
+}
+
+func findProcess(provider ProcessProvider, id string) (corecontract.ProcessInstance, bool) {
+	for _, process := range provider.ProcessInstances() {
+		if process.ProcessInstanceID == id {
+			return process, true
+		}
+	}
+	return corecontract.ProcessInstance{}, false
 }
 
 func reconciliationOperationKey(incident, plan, digestValue string) string {
