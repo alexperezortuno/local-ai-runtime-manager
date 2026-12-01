@@ -26,6 +26,14 @@ func ptr[T any](value T) *T {
 }
 
 func TestMain(m *testing.M) {
+	switch os.Getenv(criticalRuntimeHelper) {
+	case "backend":
+		runCriticalRuntimeBackend()
+	case "supervisor":
+		runCriticalRuntimeSupervisor()
+	case "runtime":
+		runCriticalRuntimeManager()
+	}
 	if os.Getenv("LARM_TEST_CHILD") == "1" {
 		runChild()
 		os.Exit(0)

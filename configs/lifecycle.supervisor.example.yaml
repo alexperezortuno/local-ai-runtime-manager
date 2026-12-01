@@ -1,0 +1,15 @@
+# Opt-in fragment for a LARM configuration. Keep the Supervisor configuration
+# and Store outside production paths. Runtime never receives signing_key_path.
+lifecycle:
+  mode: supervisor
+  supervisor:
+    socket_path: /var/tmp/larm-supervisor/supervisor.sock
+    trust_manifest_path: /var/tmp/larm-supervisor/trust.json
+    connect_timeout: 5s
+    request_timeout: 10s
+    scope: observed
+    executable_id: llama-server
+    policy_version: supervisor-policy-v1
+    working_directory: /var/tmp/larm-supervisor
+    # Only explicitly allowlisted, non-secret variables are forwarded.
+    environment: {}

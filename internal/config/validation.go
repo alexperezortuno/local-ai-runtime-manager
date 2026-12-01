@@ -188,6 +188,54 @@ func (c *Config) ValidateReport() ValidationReport {
 	if c.Runtime.Backend != "llamacpp" {
 		b.error("runtime_backend_invalid", "runtime.backend", fmt.Sprintf("unsupported runtime backend %q", c.Runtime.Backend))
 	}
+	if c.Lifecycle.Mode == "" {
+		c.Lifecycle.Mode = "legacy"
+	}
+	if c.Lifecycle.Mode != "legacy" && c.Lifecycle.Mode != "supervisor" {
+		b.error("lifecycle_mode_invalid", "lifecycle.mode", "lifecycle.mode must be legacy or supervisor")
+	}
+	if c.Lifecycle.Mode == "supervisor" {
+		s := &c.Lifecycle.Supervisor
+		if s.SocketPath == "" || !filepath.IsAbs(s.SocketPath) {
+			b.error("lifecycle_socket_invalid", "lifecycle.supervisor.socket_path", "lifecycle.supervisor.socket_path must be an absolute path")
+		}
+		if s.TrustManifestPath == "" || !filepath.IsAbs(s.TrustManifestPath) {
+			b.error("lifecycle_trust_manifest_invalid", "lifecycle.supervisor.trust_manifest_path", "lifecycle.supervisor.trust_manifest_path must be an absolute path")
+		} else if info, err := os.Stat(s.TrustManifestPath); err != nil {
+			b.error("lifecycle_trust_manifest_unavailable", "lifecycle.supervisor.trust_manifest_path", fmt.Sprintf("lifecycle supervisor trust manifest: %v", err))
+		} else if !info.Mode().IsRegular() {
+			b.error("lifecycle_trust_manifest_not_regular", "lifecycle.supervisor.trust_manifest_path", "lifecycle supervisor trust manifest must be a regular file")
+		}
+		if s.Scope == "" {
+			s.Scope = "observed"
+		}
+		if s.Scope != "observed" && s.Scope != "leader_only" {
+			b.error("lifecycle_scope_invalid", "lifecycle.supervisor.scope", "lifecycle.supervisor.scope must be observed or leader_only")
+		}
+		if s.ConnectTimeout == "" {
+			s.ConnectTimeout = "5s"
+		}
+		if s.RequestTimeout == "" {
+			s.RequestTimeout = "10s"
+		}
+		for path, value := range map[string]string{
+			"lifecycle.supervisor.connect_timeout": s.ConnectTimeout,
+			"lifecycle.supervisor.request_timeout": s.RequestTimeout,
+		} {
+			if d, err := time.ParseDuration(value); err != nil || d <= 0 {
+				b.error("duration_invalid", path, "lifecycle supervisor timeout must be a positive duration")
+			}
+		}
+		if s.ExecutableID == "" {
+			s.ExecutableID = filepath.Base(c.Runtime.Binary)
+		}
+		if s.PolicyVersion == "" {
+			s.PolicyVersion = "larm-runtime-v1"
+		}
+		if s.WorkingDirectory != "" && !filepath.IsAbs(s.WorkingDirectory) {
+			b.error("lifecycle_working_directory_invalid", "lifecycle.supervisor.working_directory", "lifecycle.supervisor.working_directory must be absolute")
+		}
+	}
 	for _, item := range []struct {
 		path, name, value string
 	}{

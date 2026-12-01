@@ -17,6 +17,23 @@ func (m *Manager) ReconcileProcess(_ context.Context, req corecontract.ProcessRe
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.configLifecycleSupervisor() {
+		instance, ok := m.processes[req.ProcessInstanceID]
+		if !ok || instance.OwnerInstanceID != req.OwnerInstanceID || req.OwnerInstanceID != m.ownerID {
+			return errors.New("process ownership does not match the recovery owner")
+		}
+		if instance.State != corecontract.ProcessTerminatedVerified || instance.TerminationEvidenceID == "" {
+			return errors.New("supervisor termination evidence is not accepted")
+		}
+		delete(m.supervised, instance.ModelID)
+		m.modelStates[instance.ModelID] = Stopped
+		m.recovery = false
+		m.recoveryReason = ""
+		if m.state == RecoveryRequired {
+			m.state = Stopped
+		}
+		return nil
+	}
 	instance, ok := m.processes[req.ProcessInstanceID]
 	if !ok {
 		return errors.New("process instance not found")

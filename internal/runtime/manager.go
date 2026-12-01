@@ -53,6 +53,10 @@ type Manager struct {
 	stopDone       chan struct{}
 	stopErr        error
 	observer       *memory.Observer
+	supervisor     *supervisorLifecycle
+	supervised     map[string]*supervisorProcess
+	runtimeLock    *os.File
+	lifecycleMode  string
 }
 
 func NewManager(cfg config.Config, journals ...ProcessJournal) *Manager {
@@ -61,7 +65,7 @@ func NewManager(cfg config.Config, journals ...ProcessJournal) *Manager {
 		states[id] = Stopped
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	m := &Manager{registry: models.NewRegistry(cfg.Models), config: cfg.Runtime, state: Stopped, modelStates: states, startedModels: map[string]time.Time{}, procs: map[string]*process{}, terminalOutput: map[string]*process{}, capacity: 1, ctx: ctx, cancel: cancel, processes: map[string]corecontract.ProcessInstance{}}
+	m := &Manager{registry: models.NewRegistry(cfg.Models), config: cfg.Runtime, lifecycleMode: cfg.Lifecycle.Mode, state: Stopped, modelStates: states, startedModels: map[string]time.Time{}, procs: map[string]*process{}, terminalOutput: map[string]*process{}, capacity: 1, ctx: ctx, cancel: cancel, processes: map[string]corecontract.ProcessInstance{}, supervised: map[string]*supervisorProcess{}}
 	if len(journals) > 0 && journals[0] != nil {
 		m.journal = journals[0]
 		m.ownerID = journals[0].OwnerInstanceID()
@@ -93,6 +97,25 @@ func NewManager(cfg config.Config, journals ...ProcessJournal) *Manager {
 	if m.ownerID == "" {
 		m.ownerID, _ = corecontract.NewID()
 	}
+	if cfg.Lifecycle.Mode == "supervisor" {
+		lockPath := cfg.Recovery.JournalPath + ".runtime.lock"
+		lockAcquired := false
+		if lock, err := acquireRuntimeExclusion(lockPath); err != nil {
+			m.recovery, m.recoveryReason, m.state = true, "another Runtime instance holds the cooperative exclusion", RecoveryRequired
+		} else {
+			m.runtimeLock = lock
+			lockAcquired = true
+		}
+		if lockAcquired {
+			adapter, err := newSupervisorLifecycle(cfg, m.ownerID, len(m.processes) > 0)
+			if err != nil {
+				m.recovery, m.recoveryReason, m.state = true, "Supervisor startup failed: "+err.Error(), RecoveryRequired
+			} else {
+				m.supervisor = adapter
+				m.recoverSupervisorHistory()
+			}
+		}
+	}
 	m.observer = memory.NewDefaultObserver(m.observationProcesses)
 	m.observer.Start(m.ctx)
 	return m
@@ -118,7 +141,7 @@ func (m *Manager) Capacity() int {
 func (m *Manager) residentCountLocked() int {
 	count := 0
 	for id, state := range m.modelStates {
-		if m.procs[id] != nil || state == Starting || state == Stopping {
+		if m.procs[id] != nil || m.supervised[id] != nil || state == Starting || state == Stopping {
 			count++
 		}
 	}
@@ -127,7 +150,8 @@ func (m *Manager) residentCountLocked() int {
 
 func (m *Manager) modelProcessLocked(id string) (corecontract.ProcessInstance, bool) {
 	for _, instance := range m.processes {
-		if instance.ModelID == id && m.procs[id] != nil && instance.ProcessInstanceID == m.procs[id].instanceID {
+		if instance.ModelID == id && ((m.procs[id] != nil && instance.ProcessInstanceID == m.procs[id].instanceID) ||
+			(m.supervised[id] != nil && instance.ProcessInstanceID == string(m.supervised[id].identity.ProcessInstanceID))) {
 			return instance, true
 		}
 	}
@@ -135,6 +159,16 @@ func (m *Manager) modelProcessLocked(id string) (corecontract.ProcessInstance, b
 }
 
 func (m *Manager) refreshLegacyStateLocked() {
+	if m.active != "" && m.supervised[m.active] != nil && m.modelStates[m.active] == Ready {
+		m.state = Ready
+		return
+	}
+	for id := range m.supervised {
+		if m.modelStates[id] == Ready {
+			m.active, m.state = id, Ready
+			return
+		}
+	}
 	if m.active != "" && m.procs[m.active] != nil && m.modelStates[m.active] == Ready {
 		m.state = Ready
 		m.proc = m.procs[m.active]
@@ -155,6 +189,12 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 	model, err := m.registry.Get(id)
 	if err != nil {
 		return fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	if m.configLifecycleSupervisor() {
+		if m.supervisor == nil {
+			return ErrUnavailable
+		}
+		return m.startSupervisor(ctx, id, model)
 	}
 	m.mu.Lock()
 	if m.recovery {
@@ -290,6 +330,12 @@ func (m *Manager) Start(ctx context.Context, id string) error {
 func (m *Manager) Stop(ctx context.Context, id string) error {
 	if _, err := m.registry.Get(id); err != nil {
 		return fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	if m.configLifecycleSupervisor() {
+		if m.supervisor == nil {
+			return ErrUnavailable
+		}
+		return m.stopSupervisor(ctx, id)
 	}
 	m.mu.Lock()
 	if m.active == id && m.state == Stopping && m.stopDone != nil {
@@ -911,6 +957,13 @@ func (m *Manager) observationProcesses() []memory.ProcessRef {
 		}
 		result = append(result, memory.ProcessRef{ModelID: id, PID: process.identity.PID, ProcessInstanceID: instance.ProcessInstanceID, StartIdentity: instance.StartIdentity, RuntimeState: string(m.modelStates[id]), OwnershipStatus: instance.OwnershipStatus})
 	}
+	for id, process := range m.supervised {
+		instance, ok := m.modelProcessLocked(id)
+		if !ok || process == nil {
+			continue
+		}
+		result = append(result, memory.ProcessRef{ModelID: id, PID: int(process.identity.PID), ProcessInstanceID: instance.ProcessInstanceID, StartIdentity: instance.StartIdentity, RuntimeState: string(m.modelStates[id]), OwnershipStatus: instance.OwnershipStatus})
+	}
 	return result
 }
 
@@ -920,6 +973,9 @@ func (m *Manager) CurrentProcess() (corecontract.ProcessInstance, bool) {
 	instance := m.currentProcessLocked()
 	if instance.ProcessInstanceID == "" || m.recovery {
 		return instance, false
+	}
+	if m.configLifecycleSupervisor() {
+		return instance, m.supervised[instance.ModelID] != nil && m.modelStates[instance.ModelID] == Ready
 	}
 	p := m.procs[instance.ModelID]
 	if p == nil || m.modelStates[instance.ModelID] != Ready {
@@ -937,6 +993,9 @@ func (m *Manager) CurrentProcessForModel(id string) (corecontract.ProcessInstanc
 	instance, ok := m.modelProcessLocked(id)
 	if !ok || m.recovery || m.modelStates[id] != Ready {
 		return instance, false
+	}
+	if m.configLifecycleSupervisor() {
+		return instance, m.supervised[id] != nil
 	}
 	if _, err := m.procs[id].identityVerified(); err != nil {
 		return instance, false
@@ -976,7 +1035,16 @@ func (m *Manager) SchedulerRecoveryReady() error {
 
 func (m *Manager) Status() Status {
 	m.mu.Lock()
-	s := Status{Runtime: m.config.Backend, State: m.state, ActiveModel: m.active, RecoveryRequired: m.recovery, RecoveryReason: m.recoveryReason}
+	s := Status{Runtime: m.config.Backend, State: m.state, ActiveModel: m.active, RecoveryRequired: m.recovery, RecoveryReason: m.recoveryReason, LifecycleMode: m.lifecycleMode}
+	if m.lifecycleMode == "supervisor" {
+		if m.supervisor == nil {
+			s.SupervisorAvailability = "UNAVAILABLE"
+			s.RecoveryBlockers = []string{"supervisor unavailable or incompatible"}
+		} else {
+			s.SupervisorAvailability, s.SupervisorID = "READY", string(m.supervisor.supervisorID)
+			s.AuthorityEpoch = uint64(m.supervisor.epoch)
+		}
+	}
 	if s.ActiveModel == "" {
 		for id := range m.procs {
 			s.ActiveModel = id
@@ -986,10 +1054,24 @@ func (m *Manager) Status() Status {
 	if instance := m.currentProcessLocked(); instance.ProcessInstanceID != "" {
 		s.ProcessInstanceID, s.PGID = instance.ProcessInstanceID, instance.PGID
 		s.ProcessIdentityStatus, s.OwnershipStatus, s.TerminationStatus = instance.ProcessIdentityStatus, instance.OwnershipStatus, instance.TerminationStatus
+		s.RegistrationID, s.PhysicalEvidenceState, s.AcceptanceState, s.IntegrityState = instance.RegistrationID, instance.PhysicalEvidenceState, instance.AcceptanceState, instance.IntegrityState
 		s.DescendantStatus = "SUPERVISED"
 		if m.procs[instance.ModelID] == nil {
 			s.DescendantStatus = "UNKNOWN"
 		}
+	}
+	if m.configLifecycleSupervisor() {
+		if sp := m.supervised[s.ActiveModel]; sp != nil {
+			s.PID = int(sp.identity.PID)
+			if m.modelStates[s.ActiveModel] == Ready {
+				s.UptimeSeconds = int64(time.Since(m.startedModels[s.ActiveModel]).Seconds())
+			}
+		}
+		m.mu.Unlock()
+		if m.observer != nil {
+			s.Memory = m.currentMemorySnapshot(m.observer.Snapshot())
+		}
+		return s
 	}
 	if p := m.procs[s.ActiveModel]; p != nil {
 		s.PID = p.identity.PID
@@ -1064,6 +1146,19 @@ func (m *Manager) Models() map[string]ModelStatus {
 				status.TerminationStatus = instance.TerminationStatus
 			}
 		}
+		if p := m.supervised[id]; p != nil {
+			status.PID = int(p.identity.PID)
+			status.ProcessInstanceID = string(p.identity.ProcessInstanceID)
+			status.Residency = "READY_RETAINED"
+			if model.KeepAlive {
+				status.Residency = "READY_PERSISTENT"
+			}
+			if instance, ok := m.modelProcessLocked(id); ok {
+				status.OwnershipStatus = instance.OwnershipStatus
+				status.ProcessIdentityStatus = instance.ProcessIdentityStatus
+				status.TerminationStatus = instance.TerminationStatus
+			}
+		}
 		status.CapacityOccupied = status.PID != 0 || state == Starting || state == Stopping
 		result[id] = status
 	}
@@ -1121,11 +1216,17 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 	for id := range m.procs {
 		ids = append(ids, id)
 	}
+	for id := range m.supervised {
+		ids = append(ids, id)
+	}
 	m.mu.Unlock()
 	for _, id := range ids {
 		if err := m.Stop(ctx, id); err != nil && !errors.Is(err, ErrConflict) && !errors.Is(err, ErrRecoveryRequired) {
 			return err
 		}
+	}
+	if m.runtimeLock != nil {
+		return releaseRuntimeExclusion(m.runtimeLock)
 	}
 	return nil
 }

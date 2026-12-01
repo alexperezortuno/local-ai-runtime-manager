@@ -425,7 +425,14 @@ func (s *Supervisor) GetProcess(id supervisorcontract.ProcessInstanceID) (map[st
 		return nil, supervisorstore.ErrNotFound
 	}
 	state, _ := s.store.State()
-	return map[string]any{"process_instance_id": id, "pid": rec.identity.PID, "pgid": rec.identity.PGID, "start_identity": rec.identity.StartIdentity, "wait_observed": rec.wait.Observed, "evidence_count": len(state.Evidence)}, nil
+	evidenceID := ""
+	for id, evidence := range state.Evidence {
+		if evidence.ProcessInstanceID == rec.identity.ProcessInstanceID {
+			evidenceID = id
+			break
+		}
+	}
+	return map[string]any{"process_instance_id": id, "pid": rec.identity.PID, "pgid": rec.identity.PGID, "start_identity": rec.identity.StartIdentity, "wait_observed": rec.wait.Observed, "evidence_count": len(state.Evidence), "evidence_id": evidenceID}, nil
 }
 
 func (s *Supervisor) Diagnostics() map[string]any {
@@ -451,6 +458,18 @@ func randRead(b []byte) (int, error)                         { return rand.Read(
 func ed25519Sign(key ed25519.PrivateKey, data []byte) []byte { return ed25519.Sign(key, data) }
 func (s *Supervisor) Evidence(id string) (supervisorcontract.PhysicalTerminationAttestation, error) {
 	return s.store.Evidence(id)
+}
+func (s *Supervisor) EvidenceForProcess(id supervisorcontract.ProcessInstanceID) (supervisorcontract.PhysicalTerminationAttestation, error) {
+	state, err := s.store.State()
+	if err != nil {
+		return supervisorcontract.PhysicalTerminationAttestation{}, err
+	}
+	for _, evidence := range state.Evidence {
+		if evidence.ProcessInstanceID == id {
+			return evidence, nil
+		}
+	}
+	return supervisorcontract.PhysicalTerminationAttestation{}, supervisorstore.ErrNotFound
 }
 func (s *Supervisor) Checkpoints() (supervisorstore.Checkpoints, error) { return s.store.Checkpoints() }
 func (s *Supervisor) Acknowledge(id, digest, consumer string) error {
