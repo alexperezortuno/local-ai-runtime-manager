@@ -88,6 +88,28 @@ Recovery; puede ser `true`, `false` o `null` cuando dependa de condiciones
 externas. Los mensajes usan el diagnóstico de arranque sanitizado y no
 persisten stdout/stderr completos.
 
+### Inspección de temporales huérfanos
+
+Maintenance inspecciona únicamente los temporales de escrituras atómicas que
+pueden derivarse del YAML, sin arrancar servicios, crear journals, abrir
+listeners ni ejecutar `llama-server`:
+
+```bash
+larm maintenance inspect --config configs/models.yaml
+larm maintenance inspect --config configs/models.yaml --format json
+larm maintenance cleanup --config configs/models.yaml
+larm maintenance cleanup --config configs/models.yaml --apply
+```
+
+`cleanup` es dry-run salvo que se indique `--apply`. En el contrato actual los
+temporales reconocidos no contienen identidad persistente de instancia y LARM
+no tiene una exclusión global compartida con maintenance; por eso ningún
+temporal puede demostrarse como `orphan` y `--apply` se rechaza sin eliminar
+archivos. Esta negativa es intencional: no se usa la antigüedad, el tamaño,
+un PID, un puerto o un listener como prueba de ownership. La salida JSON
+incluye clasificación, motivo, tamaño lógico, fecha, device/inode/enlaces,
+archivos protegidos, errores, bytes potenciales y el indicador `dry_run`.
+
 Los campos de reasoning son opcionales e independientes:
 
 | YAML | Argumento |
