@@ -16,12 +16,32 @@ import (
 type Config struct {
 	Server    ServerConfig           `yaml:"server"`
 	Runtime   RuntimeConfig          `yaml:"runtime"`
+	Lifecycle LifecycleConfig        `yaml:"lifecycle"`
 	Scheduler SchedulerConfig        `yaml:"scheduler"`
 	Capacity  CapacityConfig         `yaml:"capacity"`
 	Proxy     ProxyConfig            `yaml:"proxy"`
 	Recovery  RecoveryConfig         `yaml:"recovery"`
 	Admin     AdminConfig            `yaml:"admin"`
 	Models    map[string]ModelConfig `yaml:"models"`
+}
+
+// LifecycleConfig is opt-in. An omitted section is exactly the historical
+// in-process lifecycle implementation.
+type LifecycleConfig struct {
+	Mode       string                    `yaml:"mode"`
+	Supervisor SupervisorLifecycleConfig `yaml:"supervisor"`
+}
+
+type SupervisorLifecycleConfig struct {
+	SocketPath        string            `yaml:"socket_path"`
+	TrustManifestPath string            `yaml:"trust_manifest_path"`
+	ConnectTimeout    string            `yaml:"connect_timeout"`
+	RequestTimeout    string            `yaml:"request_timeout"`
+	Scope             string            `yaml:"scope"`
+	ExecutableID      string            `yaml:"executable_id"`
+	PolicyVersion     string            `yaml:"policy_version"`
+	WorkingDirectory  string            `yaml:"working_directory"`
+	Environment       map[string]string `yaml:"environment"`
 }
 
 // CapacityConfig controls read-only capacity analysis. Admission is deliberately
@@ -329,6 +349,24 @@ func (c *Config) validateFailFast() error {
 	}
 	if c.Runtime.ShutdownTimeout == "" {
 		c.Runtime.ShutdownTimeout = "15s"
+	}
+	if c.Lifecycle.Mode == "" {
+		c.Lifecycle.Mode = "legacy"
+	}
+	if c.Lifecycle.Supervisor.Scope == "" {
+		c.Lifecycle.Supervisor.Scope = "observed"
+	}
+	if c.Lifecycle.Supervisor.ConnectTimeout == "" {
+		c.Lifecycle.Supervisor.ConnectTimeout = "5s"
+	}
+	if c.Lifecycle.Supervisor.RequestTimeout == "" {
+		c.Lifecycle.Supervisor.RequestTimeout = "10s"
+	}
+	if c.Lifecycle.Supervisor.ExecutableID == "" {
+		c.Lifecycle.Supervisor.ExecutableID = filepath.Base(c.Runtime.Binary)
+	}
+	if c.Lifecycle.Supervisor.PolicyVersion == "" {
+		c.Lifecycle.Supervisor.PolicyVersion = "larm-runtime-v1"
 	}
 	for name, value := range map[string]string{"startup_timeout": c.Runtime.StartupTimeout, "shutdown_timeout": c.Runtime.ShutdownTimeout} {
 		d, err := time.ParseDuration(value)
