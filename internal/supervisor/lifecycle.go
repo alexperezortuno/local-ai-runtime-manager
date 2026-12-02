@@ -502,7 +502,23 @@ func (s *Supervisor) Acknowledge(id, digest, consumer string) error {
 func (s *Supervisor) BindCorrelation(binding supervisorcontract.CorrelationBinding) error {
 	return s.commit(supervisorstore.RecordCorrelationBinding, binding)
 }
-func (s *Supervisor) ActiveProcesses() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.processes) }
+func (s *Supervisor) ActiveProcesses() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	active := 0
+	for _, rec := range s.processes {
+		if rec == nil || rec.waitDone == nil {
+			active++
+			continue
+		}
+		select {
+		case <-rec.waitDone:
+		default:
+			active++
+		}
+	}
+	return active
+}
 func (s *Supervisor) WaitFor(id supervisorcontract.ProcessInstanceID, timeout time.Duration) bool {
 	s.mu.Lock()
 	rec := s.processes[id]
