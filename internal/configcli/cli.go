@@ -268,9 +268,10 @@ func effectiveConfig(cfg config.Config, path, modelID string) (map[string]any, e
 			"model_id":       modelID,
 			"backend":        cfg.Runtime.Backend,
 			"runtime":        document["runtime"],
+			"lifecycle":      document["lifecycle"],
 			"model":          model,
 			"provenance":     provenance,
-			"redacted":       containsRedaction(model) || containsRedaction(document["runtime"]),
+			"redacted":       containsRedaction(model) || containsRedaction(document["runtime"]) || containsRedaction(document["lifecycle"]),
 			"warnings":       reasoningWarnings(cfg, modelID),
 			"representation": "effective loader configuration; runtime-only decisions are not included",
 		}, nil

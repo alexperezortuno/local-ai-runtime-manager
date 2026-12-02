@@ -26,9 +26,14 @@ type signalPayload struct {
 	Authorization supervisorcontract.SignalAuthorization `json:"authorization"`
 }
 type evidencePayload struct {
-	EvidenceID string `json:"evidence_id"`
+	EvidenceID        string                               `json:"evidence_id"`
+	ProcessInstanceID supervisorcontract.ProcessInstanceID `json:"process_instance_id"`
 }
-type ackPayload struct{ RecordID, Digest, Consumer string }
+type ackPayload struct {
+	RecordID string `json:"record_id"`
+	Digest   string `json:"digest"`
+	Consumer string `json:"consumer"`
+}
 type transferPayload struct {
 	Transfer supervisorcontract.AuthorityTransfer `json:"transfer"`
 }
@@ -44,7 +49,7 @@ func (s *Supervisor) Handle(_ context.Context, req supervisoripc.Request) (super
 		if err := s.OpenSession(SessionRequest{OwnerInstanceID: req.OwnerInstanceID, LARMRunID: req.LARMRunID, RuntimeSessionID: req.RuntimeSessionID, SessionNonce: req.SessionNonce, ProtocolVersion: req.ProtocolVersion, ExpiresAt: time.Now().UTC().Add(10 * time.Minute)}); err != nil {
 			return supervisoripc.Envelope{}, err
 		}
-		return s.reply(req, map[string]any{"supervisor_id": s.cfg.SupervisorID, "supervisor_instance_id": s.instanceID, "store_id": s.store.Manifest().StoreID, "capabilities": []string{"authority", "register", "spawn", "signal", "wait", "evidence"}, "scope": s.cfg.Scope.Mode})
+		return s.reply(req, map[string]any{"supervisor_id": s.cfg.SupervisorID, "supervisor_instance_id": s.instanceID, "store_id": s.store.Manifest().StoreID, "policy_version": s.cfg.PolicyVersion, "scope_policy_version": s.cfg.Scope.PolicyVersion, "capabilities": []string{"authority", "register", "spawn", "signal", "wait", "evidence"}, "scope": s.cfg.Scope.Mode})
 	}
 	if req.MessageType != supervisoripc.RequestMessage {
 		return supervisoripc.Envelope{}, errors.New("unknown message type")
@@ -114,7 +119,13 @@ func (s *Supervisor) Handle(_ context.Context, req supervisoripc.Request) (super
 		if err := decode(req.Payload, &p); err != nil {
 			return supervisoripc.Envelope{}, err
 		}
-		v, err := s.Evidence(p.EvidenceID)
+		var v supervisorcontract.PhysicalTerminationAttestation
+		var err error
+		if p.EvidenceID != "" {
+			v, err = s.Evidence(p.EvidenceID)
+		} else {
+			v, err = s.EvidenceForProcess(p.ProcessInstanceID)
+		}
 		if err != nil {
 			return supervisoripc.Envelope{}, err
 		}

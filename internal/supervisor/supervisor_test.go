@@ -71,6 +71,22 @@ func TestServeDoesNotCreateMissingStore(t *testing.T) {
 	}
 }
 
+func TestActiveProcessesExcludesCompletedChildren(t *testing.T) {
+	completed := make(chan struct{})
+	close(completed)
+	live := make(chan struct{})
+	s := &Supervisor{
+		mu: newSyncMutex(),
+		processes: map[supervisorcontract.ProcessInstanceID]*processRecord{
+			"completed": {waitDone: completed},
+			"live":      {waitDone: live},
+		},
+	}
+	if got := s.ActiveProcesses(); got != 1 {
+		t.Fatalf("active processes = %d, want 1", got)
+	}
+}
+
 func TestOwnedSubprocessWaitAndAttestation(t *testing.T) {
 	cfg := testConfig(t)
 	executable := "/usr/bin/true"
@@ -90,7 +106,11 @@ func TestOwnedSubprocessWaitAndAttestation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
+	defer func() {
+		if s != nil {
+			_ = s.Close()
+		}
+	}()
 	owner, run, session, registration, process := cfg.OwnerInstanceID,
 		supervisorcontract.OwnerInstanceID("00000000-0000-4000-8000-000000000003"),
 		supervisorcontract.RuntimeSessionID("00000000-0000-4000-8000-000000000004"),
@@ -124,5 +144,21 @@ func TestOwnedSubprocessWaitAndAttestation(t *testing.T) {
 	}
 	if len(state.Evidence) != 1 {
 		t.Fatalf("durable physical evidence count = %d", len(state.Evidence))
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = nil
+	restarted, err := Open(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	recovered, err := restarted.GetProcess(process)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered["wait_observed"] != true || recovered["evidence_id"] == "" {
+		t.Fatalf("durable process evidence was not exposed after restart: %+v", recovered)
 	}
 }

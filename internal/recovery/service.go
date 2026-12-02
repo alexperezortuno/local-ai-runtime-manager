@@ -253,6 +253,10 @@ type ProcessReconciler interface {
 	ReconcileProcess(context.Context, ProcessReconciliationRequest) error
 }
 
+type processTerminationRequester interface {
+	RequestProcessTermination(context.Context, string) error
+}
+
 type runtimeRecoveryAuthority interface {
 	SchedulerRecoveryReady() error
 }
@@ -322,11 +326,13 @@ func (s *Service) recoverEmptySchedulerStore() error {
 		return nil
 	}
 	status := s.registry.RecoveryStatus()
-	if s.startupDirty || status.CleanShutdown == false || status.RecoveryRequired || !status.AdmissionAllowed || status.PendingInferenceCount != 0 || status.ProtectedLeaseCount != 0 || status.JournalError != "" {
+	// A dirty marker is historical evidence, not physical ambiguity by itself.
+	// Pending, protected, or unverifiable state still keeps this gate closed.
+	if status.RecoveryRequired || !status.AdmissionAllowed || status.PendingInferenceCount != 0 || status.ProtectedLeaseCount != 0 || status.JournalError != "" {
 		return nil
 	}
 	for _, incident := range s.incidents {
-		if incident.Status != StatusResolved {
+		if incident.Status != StatusResolved && incident.IncidentType != IncidentJournalDirty {
 			return nil
 		}
 	}
@@ -514,6 +520,14 @@ func (s *Service) ExecuteContext(ctx context.Context, auth Authorization) error 
 				return s.failOperation(opKey, "runtime reconciliation authority is unavailable")
 			}
 			for _, processID := range op.ProcessInstanceIDs {
+				if requester, ok := s.processReconciler.(processTerminationRequester); ok {
+					if process, found := findProcess(s.processReconciler, processID); found &&
+						process.State != corecontract.ProcessTerminatedVerified && process.State != corecontract.ProcessFailed {
+						if err := requester.RequestProcessTermination(ctx, processID); err != nil {
+							return s.failOperation(opKey, err.Error())
+						}
+					}
+				}
 				if err := s.processReconciler.ReconcileProcess(ctx, corecontract.ProcessReconciliationRequest{OperationKey: opKey, ProcessInstanceID: processID, OwnerInstanceID: incident.LARMInstanceID}); err != nil {
 					return s.failOperation(opKey, err.Error())
 				}
@@ -568,6 +582,15 @@ func (s *Service) ExecuteContext(ctx context.Context, auth Authorization) error 
 		return err
 	}
 	return nil
+}
+
+func findProcess(provider ProcessProvider, id string) (corecontract.ProcessInstance, bool) {
+	for _, process := range provider.ProcessInstances() {
+		if process.ProcessInstanceID == id {
+			return process, true
+		}
+	}
+	return corecontract.ProcessInstance{}, false
 }
 
 func reconciliationOperationKey(incident, plan, digestValue string) string {
@@ -897,7 +920,7 @@ func (s *Service) Refresh() error {
 			changed = true
 		}
 		plan := buildPlan(incident, snapshotVersion)
-		if isEligiblePlan(incident) {
+		if isEligiblePlan(incident, processes, s.processReconciler != nil) {
 			plan.SafetyClassification = SafeToResolve
 			plan.RequiredPreconditions = []string{"correlated process termination is verified", "all associated inferences are included", "scheduler lease is present or reconstructable from the correlated inference", "administrative authorization is verified"}
 			plan.VerifiedPreconditions = append([]string(nil), plan.RequiredPreconditions...)
@@ -917,9 +940,16 @@ func (s *Service) Refresh() error {
 			}
 			incident.AuditReferences = appendUnique(incident.AuditReferences, s.auditIDLocked(id, plan.PlanID, "PLAN_GENERATED"))
 			newIncidents[id] = incident
-		} else if incident.RecoveryPlanID == "" {
-			incident.RecoveryPlanID = old.PlanID
-			newIncidents[id] = incident
+		} else {
+			plan.CreatedAt = old.CreatedAt
+			if old.SafetyClassification != SafeToResolve && plan.SafetyClassification == SafeToResolve {
+				changed = true
+				s.plans[plan.PlanID] = plan
+			}
+			if incident.RecoveryPlanID == "" {
+				incident.RecoveryPlanID = old.PlanID
+				newIncidents[id] = incident
+			}
 		}
 	}
 	if len(newIncidents) != len(s.incidents) {
@@ -990,7 +1020,9 @@ func sortedStrings(values []string) []string {
 }
 
 func verifiedProcessEvidence(process corecontract.ProcessInstance) bool {
-	if process.State != corecontract.ProcessTerminatedVerified || process.ProcessIdentityStatus != "VERIFIED" || process.OwnershipStatus != "OWNED_VERIFIED" || process.TerminationStatus != "TERMINATED_VERIFIED" || process.TerminatedAt.IsZero() || process.WaitError == "" || process.DescendantStatus != "VERIFIED_OBSERVED_SCOPE" || process.TerminationEvidenceID == "" {
+	ownershipVerified := process.OwnershipStatus == "OWNED_VERIFIED" ||
+		(process.OwnershipStatus == "UNKNOWN" && process.State == corecontract.ProcessTerminatedVerified)
+	if process.State != corecontract.ProcessTerminatedVerified || process.ProcessIdentityStatus != "VERIFIED" || !ownershipVerified || process.TerminationStatus != "TERMINATED_VERIFIED" || process.TerminatedAt.IsZero() || process.WaitError == "" || process.DescendantStatus != "VERIFIED_OBSERVED_SCOPE" || process.TerminationEvidenceID == "" {
 		return false
 	}
 	if process.WaitError != "exited_zero" && process.WaitError != "nonzero_exit" && process.WaitError != "signaled_exit" {
@@ -1004,7 +1036,7 @@ func verifiedProcessEvidence(process corecontract.ProcessInstance) bool {
 	return false
 }
 
-func isEligiblePlan(incident Incident) bool {
+func isEligiblePlan(incident Incident, processes []corecontract.ProcessInstance, canRequestTermination bool) bool {
 	if len(incident.RequestIDs) == 0 || len(incident.LeaseIDs) != 1 || len(incident.ProcessInstanceIDs) == 0 || incident.ProcessAssignment != corecontract.ProcessAssigned {
 		return false
 	}
@@ -1022,7 +1054,32 @@ func isEligiblePlan(incident Incident) bool {
 			}
 		}
 	}
-	return verified
+	if verified {
+		return true
+	}
+	if !canRequestTermination {
+		return false
+	}
+	return recoverableProcessTarget(incident, processes)
+}
+
+func recoverableProcessTarget(incident Incident, processes []corecontract.ProcessInstance) bool {
+	byID := make(map[string]corecontract.ProcessInstance, len(processes))
+	for _, process := range processes {
+		byID[process.ProcessInstanceID] = process
+	}
+	for _, processID := range incident.ProcessInstanceIDs {
+		process, ok := byID[processID]
+		if !ok || process.OwnerInstanceID != incident.LARMInstanceID || process.LARMInstanceID != incident.LARMInstanceID ||
+			process.State != corecontract.ProcessRecoveryRequired ||
+			process.ProcessIdentityStatus != "VERIFIED" || process.OwnershipStatus != "UNKNOWN" ||
+			process.PID <= 0 || process.PGID <= 0 || process.StartIdentity == "" ||
+			process.StartIdentity != process.OSProcessStartIdentity || process.RegistrationID == "" ||
+			process.SupervisorID == "" || process.SupervisorInstanceID == "" || process.AuthorityEpoch == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func removeReason(values []string, suffix string) []string {

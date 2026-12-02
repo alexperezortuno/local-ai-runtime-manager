@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"local-ai-runtime/internal/config"
@@ -96,7 +97,9 @@ func (s *Server) Listen() error {
 		return err
 	}
 	if info, err := os.Lstat(s.path); err == nil {
-		return fmt.Errorf("admin socket already exists and cannot be attributed safely: %s", info.Mode())
+		if err := recoverStaleSocket(s.path, info); err != nil {
+			return err
+		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -123,6 +126,30 @@ func (s *Server) Listen() error {
 	s.listener, s.created = listener, info
 	s.wg.Add(1)
 	go s.acceptLoop()
+	return nil
+}
+
+func recoverStaleSocket(path string, info os.FileInfo) error {
+	if info.Mode()&os.ModeSymlink != 0 || info.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("admin socket already exists and cannot be attributed safely: %s", info.Mode())
+	}
+	if info.Mode().Perm() != 0600 {
+		return errors.New("stale admin socket failed private permission checks")
+	}
+	if uid, ok := fileOwner(info); ok && uid != os.Geteuid() {
+		return errors.New("stale admin socket is not owned by the LARM process user")
+	}
+	conn, err := net.DialTimeout("unix", path, 100*time.Millisecond)
+	if err == nil {
+		_ = conn.Close()
+		return errors.New("admin socket already exists and is serving")
+	}
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		return fmt.Errorf("admin socket exists but its liveness could not be verified: %w", err)
+	}
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("remove stale admin socket: %w", err)
+	}
 	return nil
 }
 

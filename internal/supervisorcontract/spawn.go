@@ -151,7 +151,9 @@ func isShellArgument(value string) bool {
 		lower == "cmd" || lower == "powershell" || lower == "pwsh" {
 		return true
 	}
-	return lower == "-c" || lower == "/c" || strings.ContainsAny(value, ";&|`$<>")
+	// `-c` is a valid llama-server context flag; reject shell interpreters
+	// above, but do not classify an otherwise safe backend argument as shell.
+	return strings.ContainsAny(value, ";&|`$<>")
 }
 
 func underAnyRoot(path string, roots []string) bool {

@@ -422,10 +422,37 @@ func (s *Supervisor) GetProcess(id supervisorcontract.ProcessInstanceID) (map[st
 	defer s.mu.Unlock()
 	rec, ok := s.processes[id]
 	if !ok {
-		return nil, supervisorstore.ErrNotFound
+		state, err := s.store.State()
+		if err != nil {
+			return nil, err
+		}
+		identity, exists := state.ProcessIdentities[id]
+		if !exists {
+			return nil, supervisorstore.ErrNotFound
+		}
+		evidenceID := ""
+		waitObserved := false
+		for candidateID, evidence := range state.Evidence {
+			if evidence.ProcessInstanceID == id {
+				evidenceID = candidateID
+				waitObserved = evidence.Wait.Observed
+				break
+			}
+		}
+		if evidenceID == "" {
+			return nil, supervisorstore.ErrNotFound
+		}
+		return map[string]any{"process_instance_id": id, "pid": identity.PID, "pgid": identity.PGID, "start_identity": identity.StartIdentity, "wait_observed": waitObserved, "evidence_count": 1, "evidence_id": evidenceID}, nil
 	}
 	state, _ := s.store.State()
-	return map[string]any{"process_instance_id": id, "pid": rec.identity.PID, "pgid": rec.identity.PGID, "start_identity": rec.identity.StartIdentity, "wait_observed": rec.wait.Observed, "evidence_count": len(state.Evidence)}, nil
+	evidenceID := ""
+	for id, evidence := range state.Evidence {
+		if evidence.ProcessInstanceID == rec.identity.ProcessInstanceID {
+			evidenceID = id
+			break
+		}
+	}
+	return map[string]any{"process_instance_id": id, "pid": rec.identity.PID, "pgid": rec.identity.PGID, "start_identity": rec.identity.StartIdentity, "wait_observed": rec.wait.Observed, "evidence_count": len(state.Evidence), "evidence_id": evidenceID}, nil
 }
 
 func (s *Supervisor) Diagnostics() map[string]any {
@@ -452,6 +479,18 @@ func ed25519Sign(key ed25519.PrivateKey, data []byte) []byte { return ed25519.Si
 func (s *Supervisor) Evidence(id string) (supervisorcontract.PhysicalTerminationAttestation, error) {
 	return s.store.Evidence(id)
 }
+func (s *Supervisor) EvidenceForProcess(id supervisorcontract.ProcessInstanceID) (supervisorcontract.PhysicalTerminationAttestation, error) {
+	state, err := s.store.State()
+	if err != nil {
+		return supervisorcontract.PhysicalTerminationAttestation{}, err
+	}
+	for _, evidence := range state.Evidence {
+		if evidence.ProcessInstanceID == id {
+			return evidence, nil
+		}
+	}
+	return supervisorcontract.PhysicalTerminationAttestation{}, supervisorstore.ErrNotFound
+}
 func (s *Supervisor) Checkpoints() (supervisorstore.Checkpoints, error) { return s.store.Checkpoints() }
 func (s *Supervisor) Acknowledge(id, digest, consumer string) error {
 	ackID, err := supervisorcontract.NewUUIDv4()
@@ -463,7 +502,23 @@ func (s *Supervisor) Acknowledge(id, digest, consumer string) error {
 func (s *Supervisor) BindCorrelation(binding supervisorcontract.CorrelationBinding) error {
 	return s.commit(supervisorstore.RecordCorrelationBinding, binding)
 }
-func (s *Supervisor) ActiveProcesses() int { s.mu.Lock(); defer s.mu.Unlock(); return len(s.processes) }
+func (s *Supervisor) ActiveProcesses() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	active := 0
+	for _, rec := range s.processes {
+		if rec == nil || rec.waitDone == nil {
+			active++
+			continue
+		}
+		select {
+		case <-rec.waitDone:
+		default:
+			active++
+		}
+	}
+	return active
+}
 func (s *Supervisor) WaitFor(id supervisorcontract.ProcessInstanceID, timeout time.Duration) bool {
 	s.mu.Lock()
 	rec := s.processes[id]

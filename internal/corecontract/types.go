@@ -371,6 +371,13 @@ type ProcessInstance struct {
 	TerminationEvidenceID      string                      `json:"termination_evidence_id,omitempty"`
 	UpdatedAt                  time.Time                   `json:"updated_at,omitempty"`
 	RecoveryState              RecoveryState               `json:"recovery_state"`
+	SupervisorID               string                      `json:"supervisor_id,omitempty"`
+	SupervisorInstanceID       string                      `json:"supervisor_instance_id,omitempty"`
+	RegistrationID             string                      `json:"registration_id,omitempty"`
+	AuthorityEpoch             uint64                      `json:"authority_epoch,omitempty"`
+	PhysicalEvidenceState      string                      `json:"physical_evidence_state,omitempty"`
+	AcceptanceState            string                      `json:"acceptance_state,omitempty"`
+	IntegrityState             string                      `json:"integrity_state,omitempty"`
 }
 
 type ProcessReconciliationRequest struct {

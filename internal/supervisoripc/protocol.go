@@ -196,6 +196,11 @@ func (c Client) Call(ctx context.Context, env Envelope) (Envelope, error) {
 		return Envelope{}, err
 	}
 	defer conn.Close()
+	deadline := time.Now().Add(c.Timeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	_ = conn.SetDeadline(deadline)
 	if err := writeEnvelope(conn, env, c.MaxFrame); err != nil {
 		return Envelope{}, err
 	}
