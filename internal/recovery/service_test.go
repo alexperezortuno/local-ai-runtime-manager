@@ -9,6 +9,41 @@ import (
 	"local-ai-runtime/internal/inference"
 )
 
+func TestRecoverableSupervisorSurvivorCanPrepareRecovery(t *testing.T) {
+	incident := Incident{
+		LARMInstanceID:     "owner-1",
+		RequestIDs:         []string{"request-1"},
+		LeaseIDs:           []string{"lease-1"},
+		ProcessInstanceIDs: []string{"process-1"},
+		ProcessAssignment:  corecontract.ProcessAssigned,
+		BlockingReasons:    []string{"correlated verified process termination is required"},
+	}
+	process := corecontract.ProcessInstance{
+		ProcessInstanceID:      "process-1",
+		OwnerInstanceID:        "owner-1",
+		LARMInstanceID:         "owner-1",
+		State:                  corecontract.ProcessRecoveryRequired,
+		RecoveryState:          corecontract.RecoveryRequired,
+		ProcessIdentityStatus:  "VERIFIED",
+		OwnershipStatus:        "UNKNOWN",
+		PID:                    123,
+		PGID:                   123,
+		StartIdentity:          "darwin:1:2:123",
+		OSProcessStartIdentity: "darwin:1:2:123",
+		RegistrationID:         "registration-1",
+		SupervisorID:           "supervisor-1",
+		SupervisorInstanceID:   "supervisor-instance-1",
+		AuthorityEpoch:         1,
+	}
+	if !isEligiblePlan(incident, []corecontract.ProcessInstance{process}, true) {
+		t.Fatal("verified Supervisor survivor was not eligible for explicit recovery")
+	}
+	process.OwnershipStatus = "FOREIGN"
+	if isEligiblePlan(incident, []corecontract.ProcessInstance{process}, true) {
+		t.Fatal("foreign process was eligible for recovery")
+	}
+}
+
 func TestUnknownInferenceCreatesDurableBlockedPlan(t *testing.T) {
 	j, err := inference.OpenJournal(inference.JournalOptions{Path: filepath.Join(t.TempDir(), "inference.json")})
 	if err != nil {

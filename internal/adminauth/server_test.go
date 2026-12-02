@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -152,6 +153,70 @@ func TestExistingSocketIsNeverOverwritten(t *testing.T) {
 	data, err := os.ReadFile(cfg.SocketPath)
 	if err != nil || string(data) != "not-a-socket" {
 		t.Fatalf("existing path changed: %q, err=%v", data, err)
+	}
+}
+
+func TestStaleSocketIsRecovered(t *testing.T) {
+	service, _, _, instanceID := authServiceFixture(t)
+	dir, err := os.MkdirTemp("/tmp", "larm-admin-stale-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	public, _, _ := ed25519.GenerateKey(rand.Reader)
+	keyPath := filepath.Join(dir, "public.json")
+	writePrivateJSON(t, keyPath, publicKeyFile{Version: 1, Keys: map[string]string{"key-1": base64.RawStdEncoding.EncodeToString(public)}})
+	path := filepath.Join(dir, "admin.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	uid := os.Geteuid()
+	server, err := NewServer(config.AdminConfig{Enabled: true, SocketPath: path, PublicKeyPath: keyPath, AllowedUID: &uid}, instanceID, service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Listen(); err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("recovered socket missing: %v", err)
+	}
+}
+
+func TestLiveSocketIsNeverOverwritten(t *testing.T) {
+	service, _, _, instanceID := authServiceFixture(t)
+	dir, err := os.MkdirTemp("/tmp", "larm-admin-live-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	public, _, _ := ed25519.GenerateKey(rand.Reader)
+	keyPath := filepath.Join(dir, "public.json")
+	writePrivateJSON(t, keyPath, publicKeyFile{Version: 1, Keys: map[string]string{"key-1": base64.RawStdEncoding.EncodeToString(public)}})
+	path := filepath.Join(dir, "admin.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	uid := os.Geteuid()
+	server, err := NewServer(config.AdminConfig{Enabled: true, SocketPath: path, PublicKeyPath: keyPath, AllowedUID: &uid}, instanceID, service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Listen(); err == nil {
+		t.Fatal("live socket was overwritten")
 	}
 }
 
