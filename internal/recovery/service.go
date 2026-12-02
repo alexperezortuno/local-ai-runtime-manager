@@ -920,7 +920,7 @@ func (s *Service) Refresh() error {
 			changed = true
 		}
 		plan := buildPlan(incident, snapshotVersion)
-		if isEligiblePlan(incident) {
+		if isEligiblePlan(incident, processes, s.processReconciler != nil) {
 			plan.SafetyClassification = SafeToResolve
 			plan.RequiredPreconditions = []string{"correlated process termination is verified", "all associated inferences are included", "scheduler lease is present or reconstructable from the correlated inference", "administrative authorization is verified"}
 			plan.VerifiedPreconditions = append([]string(nil), plan.RequiredPreconditions...)
@@ -940,9 +940,16 @@ func (s *Service) Refresh() error {
 			}
 			incident.AuditReferences = appendUnique(incident.AuditReferences, s.auditIDLocked(id, plan.PlanID, "PLAN_GENERATED"))
 			newIncidents[id] = incident
-		} else if incident.RecoveryPlanID == "" {
-			incident.RecoveryPlanID = old.PlanID
-			newIncidents[id] = incident
+		} else {
+			plan.CreatedAt = old.CreatedAt
+			if old.SafetyClassification != SafeToResolve && plan.SafetyClassification == SafeToResolve {
+				changed = true
+				s.plans[plan.PlanID] = plan
+			}
+			if incident.RecoveryPlanID == "" {
+				incident.RecoveryPlanID = old.PlanID
+				newIncidents[id] = incident
+			}
 		}
 	}
 	if len(newIncidents) != len(s.incidents) {
@@ -1013,7 +1020,9 @@ func sortedStrings(values []string) []string {
 }
 
 func verifiedProcessEvidence(process corecontract.ProcessInstance) bool {
-	if process.State != corecontract.ProcessTerminatedVerified || process.ProcessIdentityStatus != "VERIFIED" || process.OwnershipStatus != "OWNED_VERIFIED" || process.TerminationStatus != "TERMINATED_VERIFIED" || process.TerminatedAt.IsZero() || process.WaitError == "" || process.DescendantStatus != "VERIFIED_OBSERVED_SCOPE" || process.TerminationEvidenceID == "" {
+	ownershipVerified := process.OwnershipStatus == "OWNED_VERIFIED" ||
+		(process.OwnershipStatus == "UNKNOWN" && process.State == corecontract.ProcessTerminatedVerified)
+	if process.State != corecontract.ProcessTerminatedVerified || process.ProcessIdentityStatus != "VERIFIED" || !ownershipVerified || process.TerminationStatus != "TERMINATED_VERIFIED" || process.TerminatedAt.IsZero() || process.WaitError == "" || process.DescendantStatus != "VERIFIED_OBSERVED_SCOPE" || process.TerminationEvidenceID == "" {
 		return false
 	}
 	if process.WaitError != "exited_zero" && process.WaitError != "nonzero_exit" && process.WaitError != "signaled_exit" {
@@ -1027,7 +1036,7 @@ func verifiedProcessEvidence(process corecontract.ProcessInstance) bool {
 	return false
 }
 
-func isEligiblePlan(incident Incident) bool {
+func isEligiblePlan(incident Incident, processes []corecontract.ProcessInstance, canRequestTermination bool) bool {
 	if len(incident.RequestIDs) == 0 || len(incident.LeaseIDs) != 1 || len(incident.ProcessInstanceIDs) == 0 || incident.ProcessAssignment != corecontract.ProcessAssigned {
 		return false
 	}
@@ -1045,7 +1054,32 @@ func isEligiblePlan(incident Incident) bool {
 			}
 		}
 	}
-	return verified
+	if verified {
+		return true
+	}
+	if !canRequestTermination {
+		return false
+	}
+	return recoverableProcessTarget(incident, processes)
+}
+
+func recoverableProcessTarget(incident Incident, processes []corecontract.ProcessInstance) bool {
+	byID := make(map[string]corecontract.ProcessInstance, len(processes))
+	for _, process := range processes {
+		byID[process.ProcessInstanceID] = process
+	}
+	for _, processID := range incident.ProcessInstanceIDs {
+		process, ok := byID[processID]
+		if !ok || process.OwnerInstanceID != incident.LARMInstanceID || process.LARMInstanceID != incident.LARMInstanceID ||
+			process.State != corecontract.ProcessRecoveryRequired ||
+			process.ProcessIdentityStatus != "VERIFIED" || process.OwnershipStatus != "UNKNOWN" ||
+			process.PID <= 0 || process.PGID <= 0 || process.StartIdentity == "" ||
+			process.StartIdentity != process.OSProcessStartIdentity || process.RegistrationID == "" ||
+			process.SupervisorID == "" || process.SupervisorInstanceID == "" || process.AuthorityEpoch == 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func removeReason(values []string, suffix string) []string {
