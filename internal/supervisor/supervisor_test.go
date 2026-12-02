@@ -71,6 +71,22 @@ func TestServeDoesNotCreateMissingStore(t *testing.T) {
 	}
 }
 
+func TestActiveProcessesExcludesCompletedChildren(t *testing.T) {
+	completed := make(chan struct{})
+	close(completed)
+	live := make(chan struct{})
+	s := &Supervisor{
+		mu: newSyncMutex(),
+		processes: map[supervisorcontract.ProcessInstanceID]*processRecord{
+			"completed": {waitDone: completed},
+			"live":      {waitDone: live},
+		},
+	}
+	if got := s.ActiveProcesses(); got != 1 {
+		t.Fatalf("active processes = %d, want 1", got)
+	}
+}
+
 func TestOwnedSubprocessWaitAndAttestation(t *testing.T) {
 	cfg := testConfig(t)
 	executable := "/usr/bin/true"
