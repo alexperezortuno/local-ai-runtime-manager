@@ -5,6 +5,24 @@ temporal nuevo. No copia, edita ni elimina journals, stores o configuraciones
 productivas. `REAL-05` (dos GGUF) queda diferido a V3. Linux amd64 queda
 diferido y no bloquea esta validación.
 
+La versión ejecutable y reutilizable de este procedimiento es
+`scripts/validate-supervisor-runtime-macos.sh`. No contiene rutas personales,
+no elimina la raíz de evidencia y acepta todos los parámetros operativos:
+
+```bash
+./scripts/validate-supervisor-runtime-macos.sh \
+  --binary /ruta/absoluta/a/llama-server \
+  --model /ruta/absoluta/al/modelo.gguf \
+  --model-id gemma-4-E4B \
+  --port 18090 \
+  --backend-port 18060
+```
+
+El script genera `validation-report.md` bajo su raíz temporal. El operador debe
+conservar esa raíz. `bash -n` y `--help` son las comprobaciones mínimas de
+instalación; REAL-01 a REAL-04 requieren la ejecución opt-in con GGUF del
+operador.
+
 Los comandos siguientes no contienen valores pendientes: las variables se
 calculan en los pasos anteriores y se comprueban antes de usarse. Ejecutar todo
 desde la raíz del checkout:
@@ -591,6 +609,7 @@ start_supervisor() {
 
 start_larm() {
   local label="$1"
+  local require_backend="$2"
   export LARM_LOG="$LARM_ROOT/${label}-larm.log"
   LARM_CONFIG="$LARM_SUPERVISED_CONFIG" "$LARM_ROOT/larm" \
     -config "$LARM_SUPERVISED_CONFIG" >"$LARM_LOG" 2>&1 &
@@ -605,17 +624,19 @@ start_larm() {
     echo "BLOCKED: health de LARM no respondió" >&2
     exit 1
   }
-  wait_for_http "$LARM_BACKEND_HTTP/health" 180 || {
-    cat "$LARM_LOG" >&2
-    echo "BLOCKED: health de llama-server no respondió" >&2
-    exit 1
-  }
+  if [ "$require_backend" = "yes" ]; then
+    wait_for_http "$LARM_BACKEND_HTTP/health" 180 || {
+      cat "$LARM_LOG" >&2
+      echo "BLOCKED: health de llama-server no respondió" >&2
+      exit 1
+    }
+  fi
   kill -0 "$LARM_PID" >/dev/null 2>&1
   printf 'LARM PID=%s log=%s\n' "$LARM_PID" "$LARM_LOG"
 }
 
 start_supervisor real01
-start_larm real01
+start_larm real01 yes
 
 "$LARM_ROOT/larm" admin -socket "$LARM_ADMIN_SOCKET" -timeout 10s auth status \
   >"$LARM_ROOT/admin-status-real01.json"
@@ -717,6 +738,8 @@ jq -e --arg process "$LARM_REAL02_PROCESS_ID" '
     (.termination_evidence_id as $evidence |
       any(.evidence[];
         .evidence_id == $evidence and
+        .process_instance_id == $process and
+        .subject_id == $process and
         .type == "PROCESS_TERMINATION_VERIFIED" and
         .result == "SUCCESS" and
         .process_absent == true and
@@ -741,6 +764,12 @@ journal temporal, que contiene la evidencia física aceptada por Runtime y su
 correlación, y en REAL-03 se verifica además mediante
 `GET /api/v1/processes/{process_instance_id}`.
 
+La comprobación automatizada de REAL-02 y REAL-03 compara siempre el valor de
+`termination_evidence_id` con `evidence[].evidence_id`. También exige
+`evidence[].process_instance_id == ProcessInstanceID` y
+`evidence[].subject_id == ProcessInstanceID`; `ProcessInstanceID` nunca se usa
+como `EvidenceID`.
+
 ## Preparación de REAL-03
 
 Se inicia de nuevo el mismo Supervisor y LARM con el mismo Store y journal.
@@ -748,7 +777,7 @@ Esto no reinicializa ni edita ninguna evidencia.
 
 ```bash
 start_supervisor real03
-start_larm real03
+start_larm real03 yes
 
 curl --silent --show-error --fail --max-time 15 \
   "$LARM_HTTP/api/v1/recovery/status" >"$LARM_ROOT/real03-pre-recovery.json"
@@ -760,7 +789,13 @@ jq -e '.state == "NORMAL" and .recovery_required == false' \
 
 El stream debe seguir vivo al capturar el RequestID. Si termina antes de la
 señal, el resultado es `BLOCKED` y no se debe marcar PASS: el escenario exige
-una inferencia activa real.
+una inferencia activa real. La acreditación exige simultáneamente
+`RequestID` UUIDv4, `stream=true`, `admission_state=ACCEPTED`,
+`process_assignment=ASSIGNED`, `process_instance_id` correlacionado,
+`transport_state=HEADERS_RECEIVED`, `semantic_state=NOT_EVALUATED`,
+`sse.headers_received=true`, `sse.first_chunk=true`, `sse.chunk_count > 0`,
+lease `ACTIVE` con el mismo `lease_id`, proceso `READY` y cliente `curl`
+activo inmediatamente antes de la señal.
 
 ```bash
 curl --silent --show-error --no-buffer --max-time 900 \
@@ -814,6 +849,36 @@ export LARM_REAL03_BACKEND_PID="$(
   ' "$LARM_ROOT/real03-processes-before-kill.json"
 )"
 
+# Recheck all active-inference evidence, then capture the epoch as the last
+# HTTP observation immediately before SIGKILL. Do not accept a completed
+# stream; report BLOCKED instead.
+curl --silent --show-error --fail --max-time 15 \
+  "$LARM_HTTP/api/v1/inferences/$LARM_STREAM_REQUEST_ID" \
+  >"$LARM_ROOT/real03-inference-before-kill.json"
+curl --silent --show-error --fail --max-time 15 \
+  "$LARM_HTTP/api/v1/leases/$(jq -r '.lease_id' "$LARM_ROOT/real03-inference-before-kill.json")" \
+  >"$LARM_ROOT/real03-lease-before-kill.json"
+jq -e --arg id "$LARM_STREAM_REQUEST_ID" --arg model "$LARM_MODEL_ID" --arg process "$LARM_REAL03_PROCESS_ID" '
+  .request_id == $id and .model_id == $model and .stream == true and
+  .admission_state == "ACCEPTED" and .process_assignment == "ASSIGNED" and
+  .process_instance_id == $process and .transport_state == "HEADERS_RECEIVED" and
+  .semantic_state == "NOT_EVALUATED" and
+  (.sse != null and .sse.headers_received and .sse.first_chunk and
+   .sse.chunk_count > 0 and (.sse.eof | not) and
+   (.sse.client_disconnected | not))
+' "$LARM_ROOT/real03-inference-before-kill.json" >/dev/null
+jq -e --arg lease "$(jq -r '.lease_id' "$LARM_ROOT/real03-inference-before-kill.json")" \
+  --arg model "$LARM_MODEL_ID" \
+  '.lease_id == $lease and .model == $model and .state == "ACTIVE"' \
+  "$LARM_ROOT/real03-lease-before-kill.json" >/dev/null
+kill -0 "$LARM_STREAM_PID" >/dev/null 2>&1
+curl --silent --show-error --fail --max-time 15 \
+  "$LARM_HTTP/api/v1/status" >"$LARM_ROOT/real03-status-before-sigkill.json"
+export LARM_REAL03_EPOCH_BEFORE_SIGKILL="$(
+  jq -er '.authority_epoch | select(. > 0)' \
+    "$LARM_ROOT/real03-status-before-sigkill.json"
+)"
+kill -0 "$LARM_STREAM_PID" >/dev/null 2>&1
 export LARM_PID_BEFORE_SIGKILL="$LARM_PID"
 kill -KILL "$LARM_PID_BEFORE_SIGKILL"
 wait_for_dead "$LARM_PID_BEFORE_SIGKILL" 20 || {
@@ -840,13 +905,13 @@ autoridad. El proceso backend sobreviviente no se adopta como un proceso nuevo;
 se reconcilia mediante la identidad persistida y el Supervisor estable.
 
 ```bash
-start_larm real03-restart
+start_larm real03-restart no
 
 curl --silent --show-error --fail --max-time 15 \
   "$LARM_HTTP/api/v1/status" >"$LARM_ROOT/real03-restart-status.json"
 curl --silent --show-error --fail --max-time 15 \
   "$LARM_HTTP/api/v1/recovery/status" >"$LARM_ROOT/real03-restart-recovery.json"
-jq -e --argjson previous "$LARM_AUTHORITY_EPOCH_BEFORE" '
+jq -e --argjson previous "$LARM_REAL03_EPOCH_BEFORE_SIGKILL" '
   .lifecycle_mode == "supervisor" and
   .supervisor_availability == "READY" and
   (.authority_epoch > $previous) and
@@ -967,11 +1032,14 @@ jq -e --arg id "$LARM_REAL03_PROCESS_ID" '
   .acceptance_state == "PROCESS_TERMINATION_VERIFIED" and
   .integrity_state == "INTEGRITY_KNOWN" and
   (.termination_evidence_id | length) > 0 and
-  any(.evidence[];
-    .evidence_id == $id or
-    (.type == "PROCESS_TERMINATION_VERIFIED" and
-     .subject_id == $id and .result == "SUCCESS" and
-     .process_absent == true and .process_identity_verified == true))
+  (.termination_evidence_id as $evidence |
+    any(.evidence[];
+      .evidence_id == $evidence and
+      .process_instance_id == $id and
+      .subject_id == $id and
+      .type == "PROCESS_TERMINATION_VERIFIED" and
+      .result == "SUCCESS" and
+      .process_absent == true and .process_identity_verified == true))
 ' "$LARM_ROOT/real03-process-after-reconciliation.json" >/dev/null
 
 jq -e '
@@ -989,6 +1057,13 @@ jq -e '
 jq -e '
   any(.[]; .action == "RECONCILIATION_COMPLETED" and .result == "RECONCILED")
 ' "$LARM_ROOT/real03-audit.json" >/dev/null
+
+curl --silent --show-error --fail --max-time 15 \
+  "$LARM_HTTP/api/v1/inferences/$LARM_STREAM_REQUEST_ID" \
+  >"$LARM_ROOT/real03-inference-after-reconciliation.json"
+jq -e --arg id "$LARM_STREAM_REQUEST_ID" \
+  '.semantic_state == "UNKNOWN" and .request_id == $id' \
+  "$LARM_ROOT/real03-inference-after-reconciliation.json" >/dev/null
 
 if kill -0 "$LARM_REAL03_BACKEND_PID" >/dev/null 2>&1; then
   echo "FAIL: el backend sobrevivió la caída de LARM y no fue terminado por Recovery" >&2
@@ -1074,7 +1149,12 @@ jq -e --arg process "$LARM_FINAL_PROCESS_ID" '
     .process_instance_id == $process and
     .state == "TERMINATED_VERIFIED" and
     .termination_evidence_id != null and
-    .acceptance_state == "PROCESS_TERMINATION_VERIFIED")
+    .acceptance_state == "PROCESS_TERMINATION_VERIFIED" and
+    (.termination_evidence_id as $evidence |
+      any(.evidence[];
+        .evidence_id == $evidence and
+        .process_instance_id == $process and
+        .subject_id == $process))
 ' "$LARM_JOURNAL" >/dev/null
 
 kill -TERM "$LARM_SUPERVISOR_PID"
