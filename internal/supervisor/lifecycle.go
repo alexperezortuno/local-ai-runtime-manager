@@ -499,7 +499,15 @@ func (s *Supervisor) Acknowledge(id, digest, consumer string) error {
 	}
 	return s.commit(supervisorstore.RecordAcknowledgement, supervisorstore.Acknowledgement{SchemaVersion: supervisorcontract.ContractVersion, AcknowledgementID: ackID, ReferencedRecordID: id, ReferencedDigest: digest, Consumer: consumer, State: "ACKNOWLEDGED"})
 }
-func (s *Supervisor) BindCorrelation(binding supervisorcontract.CorrelationBinding) error {
+func (s *Supervisor) BindCorrelation(owner supervisorcontract.OwnerInstanceID, run supervisorcontract.LARMRunID, session supervisorcontract.RuntimeSessionID, binding supervisorcontract.CorrelationBinding) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.authorizeLocked(owner, run, session); err != nil {
+		return err
+	}
+	if binding.OwnerInstanceID != owner {
+		return errors.New("correlation owner does not match the active authority")
+	}
 	return s.commit(supervisorstore.RecordCorrelationBinding, binding)
 }
 func (s *Supervisor) ActiveProcesses() int {
