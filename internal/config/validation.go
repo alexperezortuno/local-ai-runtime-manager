@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"local-ai-runtime/internal/supervisorcontract"
 )
 
 // ValidationIssue is one deterministic, machine-readable configuration
@@ -196,6 +198,23 @@ func (c *Config) ValidateReport() ValidationReport {
 	}
 	if c.Lifecycle.Mode == "supervisor" {
 		s := &c.Lifecycle.Supervisor
+		for field, value := range map[string]string{
+			"owner_instance_id": s.OwnerInstanceID,
+			"supervisor_id":     s.SupervisorID,
+		} {
+			if value == "" {
+				b.error("lifecycle_identity_required", "lifecycle.supervisor."+field, "lifecycle.supervisor."+field+" is required in supervisor mode")
+				continue
+			}
+			if err := supervisorcontract.ValidateIdentity(value, "lifecycle.supervisor", field); err != nil {
+				b.error("lifecycle_identity_invalid", "lifecycle.supervisor."+field, err.Error())
+			}
+		}
+		if s.StoreID == "" {
+			b.error("lifecycle_store_required", "lifecycle.supervisor.store_id", "lifecycle.supervisor.store_id is required in supervisor mode")
+		} else if err := supervisorcontract.ValidateIdentity(s.StoreID, "lifecycle.supervisor", "store_id"); err != nil {
+			b.error("lifecycle_identity_invalid", "lifecycle.supervisor.store_id", err.Error())
+		}
 		if s.SocketPath == "" || !filepath.IsAbs(s.SocketPath) {
 			b.error("lifecycle_socket_invalid", "lifecycle.supervisor.socket_path", "lifecycle.supervisor.socket_path must be an absolute path")
 		}

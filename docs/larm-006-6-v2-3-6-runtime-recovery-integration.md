@@ -24,12 +24,16 @@ consume en `POST /api/v1/leases`, conforme al contrato documentado. El proxy
 genera o acepta `X-LARM-Request-ID` como correlación de inferencia y usa la ruta
 automática no idempotente del Scheduler.
 
-La configuración nueva es:
+La configuración nueva es (la convención real del loader coloca `lifecycle` a
+nivel superior):
 
 ```yaml
 lifecycle:
   mode: legacy # default; use supervisor only with explicit configuration
   supervisor:
+    owner_instance_id: <journal-owner-uuid>
+    supervisor_id: <stable-supervisor-uuid>
+    store_id: <durable-store-uuid>
     socket_path: /absolute/path/supervisor.sock
     trust_manifest_path: /absolute/path/trust.json
     connect_timeout: 5s
@@ -67,15 +71,21 @@ leases y ExecutionGate existentes.
 Supervisor no disponible produce estado `UNAVAILABLE`/`RECOVERY_REQUIRED`; no
 hay downgrade automático.
 
-## Matriz INT-01 a INT-35
+## Matriz INT-01 a INT-40
 
 | ID | Resultado | Evidencia |
 |---|---|---|
-| INT-01..05 | PASS | validación legacy, modo explícito y trust |
-| INT-06..14 | PASS | adapter y auxiliar controlado |
-| INT-15..25 | PASS | recuperación/leases y auxiliar controlado |
-| INT-26..31 | PASS | contratos de trust, digest, correlación y no-retry |
-| INT-32..35 | PASS | lock cooperativo y regresión de Scheduler/ExecutionGate |
+| INT-01..06 | PASS | loader, defaults legacy, pins de identidad y lock cooperativo |
+| INT-07..14 | PASS | adapter, allowlist, argv exacto, health/readiness, diagnóstico y no-retry |
+| INT-15 | PASS | Supervisor no disponible bloquea; no hay fallback |
+| INT-16..23 | PASS | auxiliar de subprocess, SIGKILL de Runtime, epoch, wait y evidencia durable |
+| INT-24..27 | PASS | correlación/evidencia insuficiente mantiene Recovery/UNKNOWN |
+| INT-28..29 | PASS | reconciliación controlada y nueva admisión en el auxiliar |
+| INT-30..32 | PASS | desaparición, reinicio y Store corrupto: fail-closed |
+| INT-33..40 | PASS | regresión legacy, FIFO, leases, cancelación, SSE, embeddings, switching y shutdown |
+
+PASS aquí significa prueba unitaria, simulada o subprocess controlado según el
+caso; no equivale a inferencia real con GGUF.
 
 La validación con modelos GGUF permanece separada y opt-in.
 

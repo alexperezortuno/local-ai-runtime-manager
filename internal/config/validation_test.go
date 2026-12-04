@@ -68,6 +68,24 @@ func TestValidateReportPreservesDefaults(t *testing.T) {
 	}
 }
 
+func TestSupervisorLifecycleRequiresPinnedIdentities(t *testing.T) {
+	cfg := Config{
+		Lifecycle: LifecycleConfig{Mode: "supervisor"},
+		Runtime:   RuntimeConfig{Binary: "/missing"},
+		Models:    map[string]ModelConfig{"model": {Path: "/missing", Port: 1, Context: 1, Batch: 1, UBatch: 1, GPULayers: "all", Parallel: 1}},
+	}
+	report := cfg.ValidateReport()
+	for _, path := range []string{
+		"lifecycle.supervisor.owner_instance_id",
+		"lifecycle.supervisor.supervisor_id",
+		"lifecycle.supervisor.store_id",
+	} {
+		if !strings.Contains(issuePaths(report.Errors), path) {
+			t.Fatalf("missing supervisor identity validation for %s: %+v", path, report.Errors)
+		}
+	}
+}
+
 func issuePaths(issues []ValidationIssue) string {
 	paths := make([]string, 0, len(issues))
 	for _, issue := range issues {

@@ -24,6 +24,7 @@ import (
 	"local-ai-runtime/internal/supervisor"
 	"local-ai-runtime/internal/supervisorcontract"
 	"local-ai-runtime/internal/supervisoripc"
+	"local-ai-runtime/internal/supervisorstore"
 )
 
 const criticalRuntimeHelper = "LARM_RUNTIME_CRITICAL_HELPER"
@@ -77,12 +78,18 @@ func TestSupervisorRuntimeRecoveryAfterSIGKILL(t *testing.T) {
 	if err := supervisor.Provision(supervisorCfg); err != nil {
 		t.Fatal(err)
 	}
+	store, err := supervisorstore.Open(supervisorCfg.StorePath, supervisorstore.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeID := store.Manifest().StoreID
+	_ = store.Close()
 	supervisorCfgPath := filepath.Join(dir, "supervisor.yaml")
 	writeYAML(t, supervisorCfgPath, supervisorCfg)
 	supervisorProc := startHelper(t, binary, "supervisor", "LARM_CRITICAL_CONFIG="+supervisorCfgPath)
 	defer killAndWait(supervisorProc)
 	waitSupervisor(t, supervisorCfg.SocketPath, supervisorcontract.OwnerInstanceID(owner))
-	runtimeCfg := config.Config{Runtime: config.RuntimeConfig{Backend: "llamacpp", Binary: binary, StartupTimeout: "5s", ShutdownTimeout: "3s"}, Lifecycle: config.LifecycleConfig{Mode: "supervisor", Supervisor: config.SupervisorLifecycleConfig{SocketPath: supervisorCfg.SocketPath, TrustManifestPath: supervisorCfg.TrustManifestPath, ConnectTimeout: "2s", RequestTimeout: "2s", Scope: "observed", ExecutableID: "critical-runtime-backend", WorkingDirectory: dir, Environment: map[string]string{criticalRuntimeHelper: "backend"}}}, Recovery: config.RecoveryConfig{JournalPath: journalPath, Durability: "sync", MaxRecords: 100}, Models: map[string]config.ModelConfig{"fixture": model}}
+	runtimeCfg := config.Config{Runtime: config.RuntimeConfig{Backend: "llamacpp", Binary: binary, StartupTimeout: "5s", ShutdownTimeout: "3s"}, Lifecycle: config.LifecycleConfig{Mode: "supervisor", Supervisor: config.SupervisorLifecycleConfig{OwnerInstanceID: owner, SupervisorID: string(supervisorCfg.SupervisorID), StoreID: storeID, SocketPath: supervisorCfg.SocketPath, TrustManifestPath: supervisorCfg.TrustManifestPath, ConnectTimeout: "2s", RequestTimeout: "2s", Scope: "observed", ExecutableID: "critical-runtime-backend", WorkingDirectory: dir, Environment: map[string]string{criticalRuntimeHelper: "backend"}}}, Recovery: config.RecoveryConfig{JournalPath: journalPath, Durability: "sync", MaxRecords: 100}, Models: map[string]config.ModelConfig{"fixture": model}}
 	configPath := filepath.Join(dir, "runtime.yaml")
 	writeYAML(t, configPath, runtimeCfg)
 	initial := filepath.Join(dir, "initial.json")

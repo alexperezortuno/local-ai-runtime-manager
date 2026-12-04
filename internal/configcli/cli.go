@@ -372,7 +372,9 @@ func defaultFields(cfg config.Config, explicit []string) []string {
 		"recovery.durability", "recovery.max_records", "capacity.system_margin_percent",
 		"capacity.gpu_margin_percent", "capacity.admission.on_insufficient", "capacity.admission.on_unknown",
 		"capacity.admission.wait_timeout", "capacity.admission.reevaluation_interval",
-		"capacity.admission.max_snapshot_age",
+		"capacity.admission.max_snapshot_age", "lifecycle.mode",
+		"lifecycle.supervisor.connect_timeout", "lifecycle.supervisor.request_timeout",
+		"lifecycle.supervisor.scope", "lifecycle.supervisor.policy_version",
 	}
 	for id := range cfg.Models {
 		known = append(known, "models."+id+".time_alive")

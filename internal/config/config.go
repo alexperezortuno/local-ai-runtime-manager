@@ -33,6 +33,9 @@ type LifecycleConfig struct {
 }
 
 type SupervisorLifecycleConfig struct {
+	OwnerInstanceID   string            `yaml:"owner_instance_id"`
+	SupervisorID      string            `yaml:"supervisor_id"`
+	StoreID           string            `yaml:"store_id"`
 	SocketPath        string            `yaml:"socket_path"`
 	TrustManifestPath string            `yaml:"trust_manifest_path"`
 	ConnectTimeout    string            `yaml:"connect_timeout"`

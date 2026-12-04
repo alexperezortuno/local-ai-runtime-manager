@@ -154,7 +154,7 @@ func (s *Supervisor) Handle(_ context.Context, req supervisoripc.Request) (super
 		if err := decode(req.Payload, &p); err != nil {
 			return supervisoripc.Envelope{}, err
 		}
-		if err := s.BindCorrelation(p.Binding); err != nil {
+		if err := s.BindCorrelation(req.OwnerInstanceID, req.LARMRunID, req.RuntimeSessionID, p.Binding); err != nil {
 			return supervisoripc.Envelope{}, err
 		}
 		return s.reply(req, map[string]any{"bound": true})

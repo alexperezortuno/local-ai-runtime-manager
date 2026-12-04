@@ -136,6 +136,9 @@ func newSupervisorLifecycle(cfg config.Config, owner string, historical bool) (*
 		adapter.scope.Mode = supervisorcontract.ScopeLeaderOnly
 		adapter.scope.RequireEnumeration = false
 	}
+	if configured := cfg.Lifecycle.Supervisor.OwnerInstanceID; configured != "" && configured != owner {
+		return nil, errors.New("runtime owner_instance_id does not match the durable journal owner")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), connect)
 	defer cancel()
 	hello, err := adapter.call(ctx, supervisoripc.Hello, "", nil, nonce)
@@ -154,6 +157,12 @@ func newSupervisorLifecycle(cfg config.Config, owner string, historical bool) (*
 	}
 	if helloReply.SupervisorID != trust.SupervisorID || helloReply.SupervisorID == "" || helloReply.StoreID == "" {
 		return nil, errors.New("supervisor identity or StoreID is incompatible with trust manifest")
+	}
+	if configured := cfg.Lifecycle.Supervisor.SupervisorID; configured != "" && helloReply.SupervisorID != supervisorcontract.SupervisorID(configured) {
+		return nil, errors.New("supervisor identity does not match runtime configuration")
+	}
+	if configured := cfg.Lifecycle.Supervisor.StoreID; configured != "" && helloReply.StoreID != configured {
+		return nil, errors.New("StoreID does not match runtime configuration")
 	}
 	adapter.supervisorID, adapter.instanceID, adapter.storeID = helloReply.SupervisorID, helloReply.SupervisorInstanceID, helloReply.StoreID
 	if helloReply.PolicyVersion == "" || helloReply.ScopePolicyVersion == "" {
@@ -338,16 +347,35 @@ func executableDigest(path string) (supervisorcontract.ExecutableDigest, error) 
 }
 
 func (s *supervisorLifecycle) verifyEvidence(att supervisorcontract.PhysicalTerminationAttestation) error {
-	if att.WitnessID != s.supervisorID || att.RegistrationID == "" || att.ProcessInstanceID == "" {
+	if att.WitnessID != s.supervisorID || att.OwnerInstanceID != s.owner || att.LARMRunID == "" || att.RegistrationID == "" || att.ProcessInstanceID == "" {
 		return errors.New("physical evidence identity does not match the active Supervisor")
 	}
 	if err := supervisorcontract.CanAcceptNewEvidence(s.trust.Integrity, supervisorcontract.IntegrityPolicy{}); err != nil {
 		return err
 	}
-	if err := supervisorcontract.ValidatePhysicalTerminationAttestation(att, ed25519.PublicKey(s.trust.ActiveKey.PublicKey)); err != nil {
+	key, ok := trustedEvidenceKey(s.trust, att.WitnessKeyID)
+	if !ok {
+		return errors.New("physical evidence key is not present in the trusted manifest")
+	}
+	if key.RevokedAt != nil {
+		return errors.New("physical evidence key is revoked")
+	}
+	if err := supervisorcontract.ValidatePhysicalTerminationAttestation(att, ed25519.PublicKey(key.PublicKey)); err != nil {
 		return err
 	}
 	return nil
+}
+
+func trustedEvidenceKey(manifest supervisorcontract.TrustManifest, id supervisorcontract.SupervisorKeyID) (supervisorcontract.KeyReference, bool) {
+	if manifest.ActiveKey.KeyID == id {
+		return manifest.ActiveKey, true
+	}
+	for _, key := range manifest.RetainedKeys {
+		if key.KeyID == id {
+			return key, true
+		}
+	}
+	return supervisorcontract.KeyReference{}, false
 }
 
 func (m *Manager) configLifecycleSupervisor() bool { return m.lifecycleMode == "supervisor" }
@@ -543,7 +571,17 @@ func (m *Manager) acceptSupervisorEvidence(instance corecontract.ProcessInstance
 	if err := m.supervisor.verifyEvidence(att); err != nil {
 		return err
 	}
-	if string(att.ProcessInstanceID) != "" && string(att.ProcessInstanceID) != instance.ProcessInstanceID {
+	if att.RegistrationID != supervisorcontract.RegistrationID(instance.RegistrationID) ||
+		att.ProcessInstanceID != supervisorcontract.ProcessInstanceID(instance.ProcessInstanceID) ||
+		att.ProcessIdentity.ProcessInstanceID != att.ProcessInstanceID ||
+		att.ProcessIdentity.PID != int64(instance.PID) ||
+		att.ProcessIdentity.PGID != int64(instance.PGID) ||
+		att.ProcessIdentity.StartIdentity != instance.StartIdentity ||
+		att.Wait.WaitedPID != att.ProcessIdentity.PID ||
+		att.Wait.WaitOwner != att.WitnessID ||
+		att.Correlation.RegistrationID != att.RegistrationID ||
+		att.Correlation.ProcessInstanceID != att.ProcessInstanceID ||
+		att.ScopeObservation.Mode != m.supervisor.scope.Mode {
 		return errors.New("physical evidence process correlation mismatch")
 	}
 	now := time.Now().UTC()
@@ -557,14 +595,23 @@ func (m *Manager) acceptSupervisorEvidence(instance corecontract.ProcessInstance
 		Result: corecontract.EvidenceSuccess, CorrelationID: instance.ProcessInstanceID, Guarantee: corecontract.GuaranteeProcess,
 		ProcessAbsent: true, ProcessIdentityVerified: true, TransportTerminated: true}
 	instance.State, instance.TerminationStatus, instance.TerminatedAt = corecontract.ProcessTerminatedVerified, "TERMINATED_VERIFIED", now
+	instance.ProcessIdentityStatus, instance.OwnershipStatus = "VERIFIED", "OWNED_VERIFIED"
 	instance.TerminationEvidenceID, instance.Evidence = evidenceID, append(instance.Evidence, terminal)
-	instance.TerminationSignals = []string{string(supervisorcontract.SignalSIGTERM)}
-	instance.SignalRequestedByLARM, instance.SignalRequestResult = requested, "ACCEPTED"
+	if requested {
+		instance.TerminationSignals = []string{string(supervisorcontract.SignalSIGTERM)}
+		instance.SignalRequestedByLARM, instance.SignalRequestResult = true, "ACCEPTED"
+	} else {
+		instance.TerminationSignals = nil
+		instance.SignalRequestedByLARM, instance.SignalRequestResult = false, "OBSERVED"
+	}
 	instance.PhysicalEvidenceState, instance.AcceptanceState, instance.IntegrityState = string(att.Type), "PROCESS_TERMINATION_VERIFIED", string(m.supervisor.trust.Integrity)
 	instance.DescendantStatus = string(att.ScopeObservation.Closure)
 	instance.WaitError = "signaled_exit"
 	if att.Wait.Exited && att.Wait.ExitCode != nil {
-		instance.WaitError = "nonzero_exit"
+		instance.WaitError = "exited_zero"
+		if *att.Wait.ExitCode != 0 {
+			instance.WaitError = "nonzero_exit"
+		}
 		instance.ExitCode = att.Wait.ExitCode
 	}
 	if att.Wait.Signaled {

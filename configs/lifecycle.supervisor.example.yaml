@@ -3,6 +3,10 @@
 lifecycle:
   mode: supervisor
   supervisor:
+    # Export these from the temporary Supervisor/journal setup.
+    owner_instance_id: ${LARM_OWNER_INSTANCE_ID}
+    supervisor_id: ${LARM_SUPERVISOR_ID}
+    store_id: ${LARM_STORE_ID}
     socket_path: /var/tmp/larm-supervisor/supervisor.sock
     trust_manifest_path: /var/tmp/larm-supervisor/trust.json
     connect_timeout: 5s

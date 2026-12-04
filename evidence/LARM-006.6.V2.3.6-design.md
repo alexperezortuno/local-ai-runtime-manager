@@ -9,13 +9,14 @@ camino histórico.
 
 ## Baseline
 
-- Branch: `feature/LARM-006.6.V2.3.6`
-- HEAD: `3f08bea`
-- Plataforma observada: Darwin arm64
+- Branch: `feature/LARM-006.6.V2.3.6--VAL-08`
+- HEAD: `2f6ee7a` (`fix(supervisor): update ActiveProcesses to exclude completed children`)
+- Plataforma: Darwin arm64
 - Go: `go1.26.8 darwin/arm64`
 - Working tree inicial: eliminación preexistente de
   `tests/integration/two_clients/__pycache__/test_runner.cpython-314.pyc`;
   se conserva.
+- `DECISIONS.md`: no existe en este checkout.
 
 ## Adaptador
 
@@ -31,7 +32,14 @@ camino histórico.
 7. construye SignalAuthorization, solicita SIGNAL y consulta wait/evidencia;
 8. valida Ed25519, digest, identidad, correlación, wait y scope antes de
    persistir aceptación;
-9. reconoce el registro sólo después de la aceptación durable.
+9. valida OwnerInstanceID, SupervisorID, StoreID y trust key (incluidas claves
+   retenidas no revocadas);
+10. reconoce el registro sólo después de la aceptación durable.
+
+La configuración real usa `lifecycle` como sección de nivel superior, conforme
+al loader existente. En modo `supervisor` exige los pins
+`owner_instance_id`, `supervisor_id` y `store_id`; el modo omitido o `legacy`
+no los evalúa.
 
 No se mantiene un `os.Process` local para hijos del Supervisor. No hay adopción
 física: la reconstrucción posterior sólo reusa referencias durables para
