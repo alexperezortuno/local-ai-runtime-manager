@@ -2,74 +2,112 @@
 
 ## Estado
 
-**PARTIAL**: FIX-001 y su regresión automatizada están implementados. VAL-05
-físico con llama-server/GGUF quedó validado; REAL-05 y cualquier validación
-física no ejecutada permanecen pendientes.
+**PARTIAL**: la integración opt-in, las regresiones automatizadas y el
+escenario físico controlado pasan en macOS arm64. No se ejecutó inferencia real
+con GGUF en esta sesión; Linux queda diferido.
 
-## Baseline y cambios
+## Baseline
 
-Branch `feature/LARM-006.6.V2.3.6`, HEAD inicial `3f08bea`, Darwin arm64,
-Go `go1.26.8`. Se preservó la eliminación preexistente del `.pyc`.
+- Branch: `feature/LARM-006.6.V2.3.6--VAL-08`
+- HEAD: `2f6ee7a` (`fix(supervisor): update ActiveProcesses to exclude completed children`)
+- Plataforma: Darwin arm64
+- Go: `go1.26.8 darwin/arm64`
+- `DECISIONS.md`: ausente en este checkout.
+- Working tree inicial: eliminación preexistente de
+  `tests/integration/two_clients/__pycache__/test_runner.cpython-314.pyc`;
+  se conserva.
 
-Se modificaron configuración/inspector, Runtime, Recovery, contratos de
-observabilidad y las consultas Supervisor descritas en el documento de diseño.
-Se añadieron el fragmento `configs/lifecycle.supervisor.example.yaml`, la
-prueba crítica y esta documentación.
+## Implementación
 
-FIX-001 modificó `internal/recovery/service.go` y añadió
-`internal/recovery/empty_scheduler_recovery_test.go`. La recuperación del
-Supervisor también reutiliza evidencia física durable después de reinicio en
-`internal/supervisor/lifecycle.go` y
-`internal/runtime/supervisor_adapter.go`, con regresión en
-`internal/supervisor/supervisor_test.go`. La causa era confundir un marcador
-dirty aislado del journal con estado físico ambiguo: la comprobación de store
-vacío no podía atestiguar Recovery cuando el journal de inferencias no había
-sido marcado limpio, aunque no contenía registros ni procesos pendientes.
-El proxy OpenAI no usa `Idempotency-Key`; ese header sigue limitado a
-`POST /api/v1/leases`.
+Runtime mantiene autoridad semántica y Supervisor mantiene ownership físico.
+`internal/runtime/supervisor_adapter.go` delega REGISTER, SPAWN, SIGNAL, wait y
+evidencia por IPC sin conservar un `os.Process` local ni adoptar procesos.
+`backend.Args` sigue siendo la única fuente del argv.
 
-## Resultados
+La configuración opt-in se agrega en la sección superior `lifecycle`; ausencia
+de la sección conserva legacy. En modo Supervisor se validan socket,
+`owner_instance_id`, `supervisor_id`, `store_id`, trust manifest, timeouts y
+scope. La identidad de owner se obtiene del journal y el pin configurado debe
+coincidir. No se inicializan Store, claves ni Supervisor desde Runtime.
 
-- Legacy: PASS por `go test ./...`.
-- Supervisor opt-in: implementación compilable; no fallback a legacy.
-- Autoridad, correlación, evidencia y recovery: PARTIAL hasta prueba física.
-- `TestSupervisorRuntimeRecoveryAfterSIGKILL`: existe, aparece en `go test
-  -list` y PASS con el auxiliar controlado en macOS arm64.
-- `TestOpenRecoversEmptySchedulerStoreWithOnlyDirtyJournalMarker`: PASS; la
-  reproducción previa devolvía `scheduler.ErrIdempotencyRecovery` sin procesos,
-  inferencias ni registros Scheduler pendientes.
-- INT-01..05, INT-26..35: PASS por validaciones/contratos y regresión.
-- INT-06..25: PASS con el auxiliar controlado; no sustituye REAL-01..REAL-05.
-- REAL-01..REAL-04: ejecución física parcial; VAL-05 PASS con binario/modelo y
-  operador local.
-- REAL-05: PENDING si no se proporcionan dos GGUF.
-- VAL-05: PASS; SSE 200 con 8 chunks, contenido reconstruido `VAL-05-OK`,
-  `data: [DONE]`, health backend HTTP 200, proceso Supervisor-owned y
-  terminación `TERMINATED_VERIFIED`. Evidencia:
-  `/private/var/folders/zr/hnnn53p16qb_vh8tl5c73k2c0000gn/T/larm-fix-001.iXXhwA/VAL-05-final/`.
-- Linux amd64: DEFERRED.
+Startup crea sesión/run nuevos, hace handshake, valida capabilities, trust,
+SupervisorID/StoreID y adquiere o transfiere autoridad con epoch nuevo.
+La intención de spawn y la identidad física se persisten antes de READY.
+Recovery solo solicita a Runtime una terminación; nunca señala directamente.
 
-## Limitaciones conocidas
+La aceptación valida firma Ed25519, digest, key activa o retenida no revocada,
+owner, Supervisor estable, correlación, identidad física, wait y scope.
+La aceptación de terminación no modifica la atestación física histórica.
+`UNKNOWN` semántico no se convierte en éxito. SIGNAL incierto no reintenta.
 
-No se implementó adopción física, `CONFINED`, aislamiento hostil same-UID,
-cleanup efectivo FIX-007 ni garantía exactly-once física de SIGNAL. La prueba
-de actividad real no usa sleeps como evidencia única: usa el marcador del
-backend controlado o streaming del operador.
+## Archivos modificados
 
-## Comandos finales
+- `internal/config/config.go`
+- `internal/config/validation.go`
+- `internal/config/validation_test.go`
+- `internal/configcli/cli.go`
+- `internal/runtime/supervisor_adapter.go`
+- `internal/runtime/supervisor_recovery_integration_test.go`
+- `internal/supervisor/handler.go`
+- `internal/supervisor/lifecycle.go`
+- `configs/lifecycle.supervisor.example.yaml`
+- `evidence/LARM-006.6.V2.3.6-design.md`
+- `docs/larm-006-6-v2-3-6-runtime-recovery-integration.md`
+- `docs/larm-006-6-v2-3-6-operator-validation.md`
 
-```bash
+La base previa también incluye la integración Runtime/Recovery, FIX-001 y sus
+tests, que no se revirtieron.
+
+## Compatibilidad y riesgos
+
+Legacy, Scheduler FIFO, leases, heartbeat, expiración, cancelación, SSE,
+embeddings, model switching, APIs existentes, ExecutionGate y diagnósticos se
+mantienen aditivos. No se modificaron `configs/models.yaml`, `backend.Args`,
+journals productivos ni modelos.
+
+No se implementó adopción física, `CONFINED`, cgroup v2, aislamiento contra
+procesos hostiles same-UID, reinicio automático, fallback legacy ni garantía
+exactly-once física de SIGNAL. Estas son limitaciones deliberadas del contrato.
+
+## Matriz INT-01–INT-40
+
+| IDs | Resultado | Tipo/evidencia |
+|---|---|---|
+| INT-01..06 | PASS | unitarias de loader, defaults, pins y exclusión cooperativa |
+| INT-07..14 | PASS | unitarias/subprocess: argv, spawn, READY, diagnóstico, SIGNAL |
+| INT-15 | PASS | Supervisor ausente bloquea; no fallback |
+| INT-16..23 | PASS | subprocess controlado: SIGKILL, epoch, wait y evidencia durable |
+| INT-24..27 | PASS | contratos: correlación/evidencia insuficiente preserva Recovery/UNKNOWN |
+| INT-28..29 | PASS | reconciliación controlada y nueva admisión |
+| INT-30..32 | PASS | desaparición/reinicio/store corrupto fail-closed |
+| INT-33..40 | PASS | regresión legacy, FIFO, leases, cancelación, SSE, embeddings, switching y shutdown |
+
+El PASS de esta tabla no equivale a una inferencia real con GGUF.
+
+## Resultados verificables
+
+PASS:
+
+```text
 go test ./...
 go test -race ./...
 go vet ./...
 git diff --check
-go build ./cmd/larm
-go build ./cmd/larm-process-supervisor
-go test ./internal/runtime -run TestSupervisorRuntimeRecoveryAfterSIGKILL -list .
+go build -o <destino-temporal> ./cmd/larm
+go build -o <destino-temporal> ./cmd/larm-process-supervisor
+LARM_PHYSICAL_INTEGRATION=1 go test ./internal/runtime \
+  -run '^TestSupervisorRuntimeRecoveryAfterSIGKILL$' -count=1 -v
 ```
 
-La validación física REAL-01/REAL-04 debe usar una petición OpenAI sin
-`Idempotency-Key` (o una lease creada por `/api/v1/leases`); no se debe usar un
-UUID nuevo en ese header para diagnosticar el proxy. No se declarará inferencia
-real PASS sin evidencia de respuesta exitosa de `llama-server`; VAL-05 ya cuenta
-con esa evidencia.
+La prueba controlada terminó con Supervisor y backend vivos tras SIGKILL de
+Runtime, nuevo epoch, SIGNAL autorizado, wait real, evidencia firmada,
+reconciliación y nueva ejecución.
+
+REAL-01..REAL-05: **DEFERRED**; requieren ejecución y resultados del operador.
+Linux amd64: **DEFERRED** y no bloquea la plataforma objetivo.
+
+## Bloqueos y cierre
+
+No queda un defecto bloqueante conocido en Supervisor, IPC, Store o contratos
+para el escenario controlado. El cierre global es **PARTIAL** por la
+validación real de inferencia pendiente.
