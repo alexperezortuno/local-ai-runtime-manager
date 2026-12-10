@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-API="http://127.0.0.1:8090/v1/chat/completions"
+API="http://ai.local.lan:8090/v1/chat/completions"
 MODEL="qwen2-coder-14B"
 
 EXCLUDE_EXT=()
