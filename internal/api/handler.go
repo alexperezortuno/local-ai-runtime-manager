@@ -13,25 +13,29 @@ import (
 	"local-ai-runtime/internal/capacity"
 	"local-ai-runtime/internal/config"
 	"local-ai-runtime/internal/inference"
+	"local-ai-runtime/internal/observability"
 	recoveryservice "local-ai-runtime/internal/recovery"
 	runtime "local-ai-runtime/internal/runtime"
 	"local-ai-runtime/internal/scheduler"
 )
 
 type Handler struct {
-	manager    *runtime.Manager
-	scheduler  *scheduler.Scheduler
-	proxy      config.ProxyConfig
-	client     *http.Client
-	inferences *inference.Registry
-	recovery   *recoveryservice.Service
-	planner    *capacity.Planner
-	shadow     *capacity.Shadow
-	mux        *http.ServeMux
-	completed  atomic.Uint64
-	failed     atomic.Uint64
-	unknown    atomic.Uint64
+	manager       *runtime.Manager
+	scheduler     *scheduler.Scheduler
+	proxy         config.ProxyConfig
+	client        *http.Client
+	inferences    *inference.Registry
+	recovery      *recoveryservice.Service
+	planner       *capacity.Planner
+	shadow        *capacity.Shadow
+	mux           *http.ServeMux
+	completed     atomic.Uint64
+	failed        atomic.Uint64
+	unknown       atomic.Uint64
+	observability *observability.Logger
 }
+
+func (h *Handler) SetObservability(logger *observability.Logger) { h.observability = logger }
 
 func NewHandler(manager *runtime.Manager, schedulers ...*scheduler.Scheduler) http.Handler {
 	var sched *scheduler.Scheduler
