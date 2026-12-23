@@ -16,6 +16,7 @@ import (
 	"local-ai-runtime/internal/config"
 	"local-ai-runtime/internal/corecontract"
 	"local-ai-runtime/internal/inference"
+	"local-ai-runtime/internal/observability"
 	runtime "local-ai-runtime/internal/runtime"
 	"local-ai-runtime/internal/scheduler"
 )
@@ -81,6 +82,9 @@ func (h *Handler) embeddings(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) serveInference(w http.ResponseWriter, r *http.Request, path string, supportsStream bool) {
 	requestID := ""
+	started := time.Now()
+	firstChunk := time.Time{}
+	var timing inference.Timing
 	defer func() {
 		if requestID == "" {
 			h.failed.Add(1)
@@ -98,6 +102,51 @@ func (h *Handler) serveInference(w http.ResponseWriter, r *http.Request, path st
 			h.completed.Add(1)
 		default:
 			h.failed.Add(1)
+		}
+		if requestID != "" && h.observability != nil {
+			snapshot, err := h.inferences.Get(requestID)
+			if err == nil {
+				cfg, _ := h.manager.ModelConfig(snapshot.ModelID)
+				event := map[string]any{"event": "INFERENCE_PERFORMANCE", "timestamp": time.Now().UTC(),
+					"request_id": snapshot.RequestID, "lease_id": snapshot.LeaseID,
+					"process_instance_id": snapshot.ProcessInstanceID, "model_id": snapshot.ModelID,
+					"alias": cfg.Alias, "model_file": observability.Basename(cfg.Path),
+					"stream": snapshot.Stream, "duration_ms": float64(time.Since(started)) / float64(time.Millisecond),
+					"outcome": performanceOutcome(snapshot)}
+				if timing.PromptTokens != nil {
+					event["prompt_tokens"] = *timing.PromptTokens
+				}
+				if timing.CompletionTokens != nil {
+					event["completion_tokens"] = *timing.CompletionTokens
+				}
+				if timing.PromptMS != nil {
+					event["prompt_duration_ms"] = *timing.PromptMS
+				}
+				if timing.GenerationMS != nil {
+					event["generation_duration_ms"] = *timing.GenerationMS
+				}
+				if timing.PromptTPS != nil {
+					event["prompt_tps"] = *timing.PromptTPS
+				}
+				if timing.GenerationTPS != nil {
+					event["generation_tps"] = *timing.GenerationTPS
+				}
+				if !firstChunk.IsZero() {
+					event["ttft_ms"] = float64(firstChunk.Sub(started)) / float64(time.Millisecond)
+					if timing.GenerationMS == nil && timing.CompletionTokens != nil {
+						ms := float64(time.Since(firstChunk)) / float64(time.Millisecond)
+						if ms > 0 {
+							event["generation_duration_ms"] = ms
+							event["generation_tps"] = float64(*timing.CompletionTokens) / (ms / 1000)
+							event["metrics_source"] = "derived"
+						}
+					}
+				}
+				if timing.PromptTPS != nil || timing.GenerationTPS != nil {
+					event["metrics_source"] = "llama.cpp"
+				}
+				h.observability.Performance(event)
+			}
 		}
 	}()
 
@@ -397,7 +446,11 @@ func (h *Handler) serveInference(w http.ResponseWriter, r *http.Request, path st
 			}
 			n, readErr := response.Body.Read(buf)
 			if n > 0 {
+				if firstChunk.IsZero() {
+					firstChunk = time.Now()
+				}
 				_ = h.inferences.SSEChunk(requestID, sseParser.Feed(buf[:n]), sseParser.Count())
+				timing.Merge(sseParser.Timing())
 				idle.Reset(h.proxy.StreamIdleDuration())
 				select {
 				case <-r.Context().Done():
@@ -431,7 +484,9 @@ func (h *Handler) serveInference(w http.ResponseWriter, r *http.Request, path st
 					_ = h.inferences.RequestCancellation(requestID)
 					_ = h.inferences.MarkCancellationUnknown(requestID)
 				} else if errors.Is(readErr, io.EOF) {
-					_ = h.inferences.SSEEOF(requestID, sseParser.Finish(), sseParser.Count())
+					done := sseParser.Finish()
+					timing.Merge(sseParser.Timing())
+					_ = h.inferences.SSEEOF(requestID, done, sseParser.Count())
 				} else {
 					_ = h.inferences.SSEReadError(requestID, sseParser.Count())
 				}
@@ -442,7 +497,17 @@ func (h *Handler) serveInference(w http.ResponseWriter, r *http.Request, path st
 	copyBackendHeaders(w.Header(), response.Header)
 	w.WriteHeader(response.StatusCode)
 	_ = h.inferences.BodyStarted(requestID)
-	if _, err := io.Copy(w, response.Body); err != nil {
+	responseBody, err := io.ReadAll(response.Body)
+	if err != nil {
+		if r.Context().Err() != nil {
+			_ = h.inferences.MarkDownstreamDisconnected(requestID)
+			return
+		}
+		_ = h.inferences.FailTransport(requestID, corecontract.ErrorTransport)
+		return
+	}
+	timing = inference.ExtractTiming(responseBody)
+	if _, err := w.Write(responseBody); err != nil {
 		if r.Context().Err() != nil {
 			_ = h.inferences.MarkDownstreamDisconnected(requestID)
 			return
@@ -455,6 +520,22 @@ func (h *Handler) serveInference(w http.ResponseWriter, r *http.Request, path st
 		_ = h.inferences.FailHTTP(requestID, response.StatusCode)
 		return
 	}
+}
+
+func performanceOutcome(s inference.Snapshot) string {
+	if s.IsAmbiguous() {
+		return "unknown"
+	}
+	if s.Semantic == corecontract.SemanticSucceeded && s.Transport == corecontract.TransportCompleted {
+		return "succeeded"
+	}
+	if s.Cancellation != "" || s.ErrorClass == corecontract.ErrorCancellation {
+		return "cancelled"
+	}
+	if s.SSE != nil && s.SSE.Truncated {
+		return "interrupted"
+	}
+	return "failed"
 }
 
 func connectionFailedBeforeSend(err error) bool {
