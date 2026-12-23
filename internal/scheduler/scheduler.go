@@ -11,6 +11,8 @@ import (
 
 	"local-ai-runtime/internal/admission/observe"
 	"local-ai-runtime/internal/config"
+	"local-ai-runtime/internal/corecontract"
+	"local-ai-runtime/internal/observability"
 	runtime "local-ai-runtime/internal/runtime"
 )
 
@@ -89,6 +91,7 @@ type Scheduler struct {
 	// admissionRecorder observes admission enforcement decisions. It never
 	// participates in them: it only receives copies of decisions already made.
 	admissionRecorder *observe.Recorder
+	switchLogger      *observability.Logger
 	// idempotencyFault is a package-local test seam. Production never sets it;
 	// it lets persistence tests fail at an explicit durable-store boundary.
 	idempotencyFault func(string) error
@@ -112,6 +115,8 @@ type AdmissionObserver interface {
 	// ObserveAdmission must only enqueue/copy data and return promptly.
 	ObserveAdmission(requestID, model, operation string)
 }
+
+func (s *Scheduler) SetModelSwitchLogger(logger *observability.Logger) { s.switchLogger = logger }
 
 type admissionRequestState struct {
 	requestID  string
@@ -1302,9 +1307,31 @@ func (s *Scheduler) activate(ctx context.Context, id, model string) error {
 	if _, ready := s.manager.CurrentProcessForModel(model); ready {
 		return nil
 	}
+	previous := s.manager.Status().ActiveModel
+	switchID, _ := corecontract.NewID()
+	started := time.Now()
+	nextCfg, _ := s.manager.ModelConfig(model)
+	previousCfg, _ := s.manager.ModelConfig(previous)
+	reason := "initial_load"
+	if previous != "" {
+		reason = "model_switch"
+	}
+	if s.switchLogger != nil {
+		s.switchLogger.ModelSwitch(map[string]any{"event": "MODEL_SWITCH_BEGIN", "timestamp": time.Now().UTC(), "switch_id": switchID, "previous_model_id": previous, "previous_alias": previousCfg.Alias, "previous_model_file": observability.Basename(previousCfg.Path), "next_model_id": model, "next_alias": nextCfg.Alias, "next_model_file": observability.Basename(nextCfg.Path), "lease_id": id, "switch_reason": reason, "outcome": "started"})
+	}
 	if candidate := s.evictionCandidate(model); candidate != "" {
+		unloadStarted := time.Now()
+		if s.switchLogger != nil {
+			s.switchLogger.ModelSwitch(map[string]any{"event": "MODEL_UNLOADING", "timestamp": time.Now().UTC(), "switch_id": switchID, "previous_model_id": candidate, "previous_alias": previousCfg.Alias, "previous_model_file": observability.Basename(previousCfg.Path), "next_model_id": model, "next_alias": nextCfg.Alias, "next_model_file": observability.Basename(nextCfg.Path), "lease_id": id, "switch_reason": reason})
+		}
 		if err := s.manager.Stop(ctx, candidate); err != nil {
+			if s.switchLogger != nil {
+				s.switchLogger.ModelSwitch(map[string]any{"event": "MODEL_SWITCH_FAILED", "timestamp": time.Now().UTC(), "switch_id": switchID, "previous_model_id": candidate, "next_model_id": model, "lease_id": id, "switch_reason": reason, "total_duration_ms": float64(time.Since(started)) / float64(time.Millisecond), "outcome": "failed"})
+			}
 			return err
+		}
+		if s.switchLogger != nil {
+			s.switchLogger.ModelSwitch(map[string]any{"event": "MODEL_UNLOADED", "timestamp": time.Now().UTC(), "switch_id": switchID, "previous_model_id": candidate, "previous_alias": previousCfg.Alias, "previous_model_file": observability.Basename(previousCfg.Path), "next_model_id": model, "next_alias": nextCfg.Alias, "next_model_file": observability.Basename(nextCfg.Path), "lease_id": id, "switch_reason": reason, "unload_duration_ms": float64(time.Since(unloadStarted)) / float64(time.Millisecond)})
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -1315,7 +1342,20 @@ func (s *Scheduler) activate(ctx context.Context, id, model string) error {
 			used, limit := s.capacityUsage()
 			return preloadCapacityError(used, limit)
 		}
+		if s.switchLogger != nil {
+			s.switchLogger.ModelSwitch(map[string]any{"event": "MODEL_SWITCH_FAILED", "timestamp": time.Now().UTC(), "switch_id": switchID, "previous_model_id": previous, "next_model_id": model, "lease_id": id, "switch_reason": reason, "total_duration_ms": float64(time.Since(started)) / float64(time.Millisecond), "outcome": "failed"})
+		}
 		return err
+	}
+	if s.switchLogger != nil {
+		fields := map[string]any{"event": "MODEL_LOADING", "timestamp": time.Now().UTC(), "switch_id": switchID, "previous_model_id": previous, "previous_alias": previousCfg.Alias, "previous_model_file": observability.Basename(previousCfg.Path), "next_model_id": model, "next_alias": nextCfg.Alias, "next_model_file": observability.Basename(nextCfg.Path), "lease_id": id, "switch_reason": reason}
+		s.switchLogger.ModelSwitch(fields)
+		fields["event"] = "MODEL_READY"
+		fields["total_duration_ms"] = float64(time.Since(started)) / float64(time.Millisecond)
+		fields["outcome"] = "succeeded"
+		s.switchLogger.ModelSwitch(fields)
+		fields["event"] = "MODEL_SWITCH_COMPLETED"
+		s.switchLogger.ModelSwitch(fields)
 	}
 	return nil
 }

@@ -16,6 +16,7 @@ type SSEParser struct {
 	candidate  bool
 	count      uint64
 	discarding bool
+	timing     Timing
 }
 
 func (p *SSEParser) Feed(chunk []byte) bool {
@@ -72,6 +73,7 @@ func (p *SSEParser) lineEvent() {
 	}
 	value := strings.TrimPrefix(line, "data:")
 	value = strings.TrimPrefix(value, " ")
+	p.timing.Merge(ExtractSSETiming([]byte(value)))
 	p.dataLines++
 	if p.dataLines == 1 && value == "[DONE]" {
 		p.candidate = true
@@ -79,6 +81,8 @@ func (p *SSEParser) lineEvent() {
 	}
 	p.candidate = false
 }
+
+func (p *SSEParser) Timing() Timing { return p.timing }
 
 func (p *SSEParser) dispatch() {
 	if p.dataLines == 1 && p.candidate {
