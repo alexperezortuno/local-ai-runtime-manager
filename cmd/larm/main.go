@@ -26,6 +26,7 @@ import (
 	"local-ai-runtime/internal/configcli"
 	"local-ai-runtime/internal/inference"
 	"local-ai-runtime/internal/maintenance"
+	"local-ai-runtime/internal/observability"
 	runtime "local-ai-runtime/internal/runtime"
 	"local-ai-runtime/internal/scheduler"
 )
@@ -58,6 +59,8 @@ func main() {
 		defaultConfig = "configs/models.yaml"
 	}
 	configPath := flag.String("config", defaultConfig, "path to LARM YAML config")
+	logTPS := flag.Bool("log-tps", false, "log one structured inference performance summary per completed inference")
+	logModelSwitch := flag.Bool("log-model-switch", false, "log structured runtime model load and switch events")
 	flag.Parse()
 	cfg, err := config.Load(*configPath)
 	if err != nil {
@@ -72,9 +75,14 @@ func main() {
 	if err != nil {
 		log.Fatalf("open lease idempotency store: %v", err)
 	}
+	obs := observability.New(*logTPS, *logModelSwitch)
+	sched.SetModelSwitchLogger(obs)
 	handler, registry, recoveryService, err := api.NewHandlerWithJournalAndRecoveryAndCapacity(manager, sched, cfg.Proxy, journal, capacity.Options{ShadowMode: cfg.Capacity.ShadowMode, SystemMarginPercent: cfg.Capacity.SystemMarginPercent, GPUMarginPercent: cfg.Capacity.GPUMarginPercent})
 	if err != nil {
 		log.Fatalf("open inference recovery state: %v", err)
+	}
+	if proxy, ok := handler.(*api.Handler); ok {
+		proxy.SetObservability(obs)
 	}
 	defer func() { _ = handler.(interface{ Close() error }).Close() }()
 	// The LAN listener reuses this very handler: the LAN requests share the
