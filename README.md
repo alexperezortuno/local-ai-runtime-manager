@@ -175,6 +175,19 @@ Al iniciar se validan el binario ejecutable, los archivos, los IDs, puertos y pa
 La referencia de los parámetros opcionales de `llama.cpp` está en
 [`docs/larm-009-llamacpp-parameters.md`](docs/larm-009-llamacpp-parameters.md).
 
+### Optional runtime observability
+
+Startup flags enable structured runtime logs without changing YAML:
+
+```bash
+./bin/larm --config configs/models.yaml --log-tps
+./bin/larm --config configs/models.yaml --log-model-switch
+./bin/larm --config configs/models.yaml --log-tps --log-model-switch
+```
+
+Both flags are disabled by default. See
+[`docs/observability/runtime-logging.md`](docs/observability/runtime-logging.md).
+
 ### Acceso HTTP o HTTPS desde la LAN
 
 El listener LAN está deshabilitado por defecto y es independiente del listener
